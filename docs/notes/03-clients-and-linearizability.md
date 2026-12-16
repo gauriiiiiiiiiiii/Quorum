@@ -61,7 +61,7 @@ sockets, so the simulator and the real HTTP client use the same code.
 
 ## What the simulator caught
 
-`local-reads` skips step 2 and 3 above. The README walks through a shrunk run:
+`local-reads` skips step 2 and 3 above. [This example](../examples/stale-read.md) walks through a shrunk run:
 a client's write is confirmed, the leader crashes, and the next leader answers
 "no such key" because it does not know yet that the entry is committed.
 

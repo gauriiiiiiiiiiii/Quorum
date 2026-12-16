@@ -147,9 +147,9 @@ func TestSimStopsAfterSteps(t *testing.T) {
 	}
 }
 
-// The README walks through this run. If it stops failing, because the
+// docs/examples/stale-read.md walks through this run. If it stops failing, because the
 // simulator or the nodes behave differently now, shrink a new one.
-func TestREADMEExample(t *testing.T) {
+func TestStaleReadExample(t *testing.T) {
 	out, err := run("sim", "--replay", filepath.Join("..", "..", "docs", "examples", "stale-read.json"))
 	if err == nil || !strings.Contains(out, `linearizability: no order of the 2 operations on key "k1"`) {
 		t.Errorf("err %v, output:\n%s", err, out)
