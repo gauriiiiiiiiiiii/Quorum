@@ -91,3 +91,7 @@ in [docs/DESIGN.md](docs/DESIGN.md#12-known-limitations).
 - [OPERATIONS.md](docs/OPERATIONS.md): running it, HTTP interface, backups
 - [BENCHMARKS.md](docs/BENCHMARKS.md): all measurements, with commands
 - [notes/](docs/notes): one note per milestone, with interview questions
+
+## License
+
+[MIT](LICENSE)
