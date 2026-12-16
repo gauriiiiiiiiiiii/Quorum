@@ -1,4 +1,4 @@
-// Command quorum runs and replays simulated Raft clusters.
+// Command quorum runs a replicated key-value store, and simulations of it.
 package main
 
 import (
@@ -25,7 +25,8 @@ func newRootCommand() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newSimCommand(), newSweepCommand())
+	root.AddCommand(newSimCommand(), newSweepCommand(), newShrinkCommand(),
+		newNodeCommand(), newHealthCommand(), newBenchCommand())
 	return root
 }
 

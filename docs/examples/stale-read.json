@@ -1,0 +1,91 @@
+{
+  "Seed": 81,
+  "Bug": "local-reads",
+  "Plan": {
+    "Nodes": 3,
+    "MinDelay": 1000,
+    "MaxDelay": 33810,
+    "MinSync": 100,
+    "MaxSync": 4833,
+    "MaxEntries": 1,
+    "SnapshotEvery": 0,
+    "KeepEntries": 2,
+    "TornWrites": false,
+    "Buggify": false,
+    "CalmAt": 10000000,
+    "End": 5000000,
+    "Faults": [
+      {
+        "Kind": "partition",
+        "From": 1283152,
+        "Until": 3049692,
+        "Side": [
+          1,
+          2
+        ]
+      },
+      {
+        "Kind": "partition",
+        "From": 357723,
+        "Until": 1506484,
+        "Side": [
+          2
+        ]
+      },
+      {
+        "Kind": "crash",
+        "From": 822463,
+        "Until": 1954008,
+        "Node": 1
+      },
+      {
+        "Kind": "crash",
+        "From": 2004223,
+        "Until": 2874559,
+        "Node": 2
+      },
+      {
+        "Kind": "leader-churn",
+        "From": 3703476,
+        "Until": 10000000,
+        "Extra": 89517
+      },
+      {
+        "Kind": "leader-churn",
+        "From": 1819773,
+        "Until": 5602950,
+        "Extra": 68816
+      }
+    ],
+    "Clients": [
+      [
+        {
+          "At": 299847,
+          "Command": {
+            "Client": 0,
+            "Seq": 0,
+            "Op": 2,
+            "Key": "k1",
+            "Value": "c1-2",
+            "Expect": null
+          }
+        }
+      ],
+      null,
+      null,
+      [
+        {
+          "At": 1616572,
+          "Command": {
+            "Client": 0,
+            "Seq": 0,
+            "Op": 1,
+            "Key": "k1",
+            "Value": "",
+            "Expect": null
+          }
+        }
+      ]
+    ]
+  }
+}

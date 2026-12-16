@@ -1,8 +1,11 @@
 package sim
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
+
+	"github.com/gauriiiiiiiiiiii/quorum/internal/raft"
 )
 
 func TestGeneratePlanIsAFunctionOfTheSeed(t *testing.T) {
@@ -20,6 +23,9 @@ func TestGeneratedPlansAreValidAndVaried(t *testing.T) {
 	for seed := uint64(1); seed <= 500; seed++ {
 		p := GeneratePlan(seed, 0)
 		sizes[p.Nodes]++
+		if err := p.Validate(); err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
 		if p.MinDelay <= 0 || p.MaxDelay < p.MinDelay {
 			t.Fatalf("seed %d: bad delays %v..%v", seed, p.MinDelay, p.MaxDelay)
 		}
@@ -31,16 +37,36 @@ func TestGeneratedPlansAreValidAndVaried(t *testing.T) {
 			if f.Kind == Partition && (len(f.Side) == 0 || len(f.Side) == p.Nodes) {
 				t.Fatalf("seed %d: partition with an empty side: %+v", seed, f)
 			}
-			if f.Kind == Drop && (f.DropPercent <= 0 || f.DropPercent > 100) {
-				t.Fatalf("seed %d: bad drop rate: %+v", seed, f)
+			if f.Percent < 0 || f.Percent > 100 || f.Node > raft.NodeID(p.Nodes) {
+				t.Fatalf("seed %d: bad fault: %+v", seed, f)
 			}
+		}
+		if len(p.Clients) == 0 {
+			t.Fatalf("seed %d: no clients", seed)
 		}
 	}
 	if len(sizes) != 2 || sizes[3] == 0 || sizes[5] == 0 {
 		t.Errorf("cluster sizes %v, want a mix of 3 and 5", sizes)
 	}
-	if kinds[Partition] == 0 || kinds[Drop] == 0 {
-		t.Errorf("fault kinds %v, want both", kinds)
+	for kind := Partition; kind <= LeaderChurn; kind++ {
+		if kinds[kind] == 0 {
+			t.Errorf("no %v fault in 500 plans", kind)
+		}
+	}
+}
+
+func TestPlanSurvivesJSON(t *testing.T) {
+	want := GeneratePlan(11, 0)
+	b, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Plan
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if Run(11, got, Options{}).Hash != Run(11, want, Options{}).Hash {
+		t.Error("a saved plan runs differently")
 	}
 }
 

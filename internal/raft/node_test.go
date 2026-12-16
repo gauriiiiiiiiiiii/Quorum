@@ -20,7 +20,7 @@ func (r fixedRand) IntN(n int) int { return int(r) % n }
 // newTestNode returns node 1 of a cluster of the given size, with an election
 // timeout of exactly testElectionTicks.
 func newTestNode(size int, hs HardState) *Node {
-	return New(testConfig(size), Restored{HardState: hs})
+	return New(testConfig(size), State{HardState: hs})
 }
 
 func testConfig(size int) Config {
@@ -98,7 +98,7 @@ func TestFollowerStartsElectionOnTimeout(t *testing.T) {
 func TestElectionTimeoutIsRandomized(t *testing.T) {
 	cfg := testConfig(3)
 	cfg.Rand = fixedRand(7)
-	n := New(cfg, Restored{})
+	n := New(cfg, State{})
 
 	tick(n, testElectionTicks+6)
 	requireRole(t, n, Follower, 0)
@@ -166,8 +166,7 @@ func TestVoteRequest(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			n := newTestNode(3, tt.state)
-			n.lastIndex, n.lastTerm = tt.lastIndex, tt.lastTerm
+			n := New(testConfig(3), State{HardState: tt.state, LogBase: tt.lastIndex, LogBaseTerm: tt.lastTerm})
 			tt.req.Type, tt.req.To = RequestVote, 1
 
 			rd := n.Step(tt.req)
@@ -201,8 +200,7 @@ func TestElectionTimerOnVoteRequest(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			n := newTestNode(3, HardState{})
-			n.lastTerm = tt.lastTerm
+			n := New(testConfig(3), State{LogBaseTerm: tt.lastTerm})
 			tick(n, testElectionTicks-1)
 			n.Step(Message{Type: RequestVote, From: 2, To: 1, Term: 1})
 			tick(n, 1)
@@ -234,7 +232,7 @@ func TestHigherTermForcesStepDown(t *testing.T) {
 
 func TestDeposedLeaderWaitsAFullTimeout(t *testing.T) {
 	n := newLeader(t)
-	tick(n, 5*testElectionTicks)
+	tick(n, testElectionTicks-1)
 	n.Step(Message{Type: AppendEntriesReply, From: 2, To: 1, Term: 2})
 	tick(n, testElectionTicks-1)
 	requireRole(t, n, Follower, 2)
@@ -290,9 +288,11 @@ func TestVotesAreForgottenBetweenElections(t *testing.T) {
 }
 
 func TestLeaderSendsHeartbeats(t *testing.T) {
+	// Nothing is acknowledged, so every heartbeat repeats the no-op.
+	noop := []Entry{{Index: 1, Term: 1}}
 	heartbeats := []Message{
-		{Type: AppendEntries, From: 1, To: 2, Term: 1},
-		{Type: AppendEntries, From: 1, To: 3, Term: 1},
+		{Type: AppendEntries, From: 1, To: 2, Term: 1, Entries: noop},
+		{Type: AppendEntries, From: 1, To: 3, Term: 1, Entries: noop},
 	}
 	n := newCandidate(t, 3)
 	rd := n.Step(Message{Type: RequestVoteReply, From: 3, To: 1, Term: 1, Granted: true})
@@ -341,10 +341,26 @@ func TestCandidateYieldsToLeaderOfItsTerm(t *testing.T) {
 func TestPlantedBugResetVoteSameTerm(t *testing.T) {
 	cfg := testConfig(3)
 	cfg.Bugs = bugs.Flags{ResetVoteSameTerm: true}
-	n := New(cfg, Restored{HardState: HardState{Term: 1, VotedFor: 2}})
+	n := New(cfg, State{HardState: HardState{Term: 1, VotedFor: 2}})
 	n.Step(Message{Type: AppendEntries, From: 2, To: 1, Term: 1})
 	rd := n.Step(Message{Type: RequestVote, From: 3, To: 1, Term: 1})
 	if !rd.Messages[0].Granted {
 		t.Error("the planted bug should allow a second vote in term 1")
+	}
+}
+
+// A leader that cannot reach a majority steps down, so that its clients look
+// for the new leader instead of waiting.
+func TestLeaderWithoutMajorityStepsDown(t *testing.T) {
+	n := newLeader(t)
+	for range 5 { // one follower of three is enough
+		n.Step(Message{Type: AppendEntriesReply, From: 2, To: 1, Term: 1, Success: true})
+		tick(n, testElectionTicks)
+	}
+	requireRole(t, n, Leader, 1)
+	tick(n, 2*testElectionTicks-1)
+	requireRole(t, n, Follower, 1)
+	if got := n.Status(); got.VotedFor != 1 || got.Leader != None {
+		t.Errorf("status %+v, want the vote kept and no known leader", got)
 	}
 }
