@@ -139,6 +139,27 @@ func TestFigure7FollowerLogsAreRepaired(t *testing.T) {
 	}
 }
 
+// A refusal names the start of the follower's whole conflicting term, which can
+// lie before entries that are known to match. The leader must not take such an
+// answer for an old one and ignore it for ever.
+func TestRefusalThatPointsBeforeTheMatch(t *testing.T) {
+	leader := elect(t, State{HardState: HardState{Term: 3}, Entries: logOf(2, 2, 2, 3)}) // its no-op is entry 5
+	leader.Step(ack(2, 4, 2))                                                            // entries 3 to 5 go out, and get lost
+
+	// Node 2 has five entries of term 2. The first two are the leader's as well.
+	refuse := Message{Type: AppendEntriesReply, From: 2, To: 1, Term: 4, PrevLogIndex: 5, ConflictIndex: 1}
+	rd := leader.Step(refuse)
+	if len(rd.Messages) != 1 || rd.Messages[0].PrevLogIndex != 2 || len(rd.Messages[0].Entries) != 3 {
+		t.Fatalf("sent %+v, want entries 3 to 5", rd.Messages)
+	}
+
+	// This one is old: node 2 matches at entry 2.
+	refuse.PrevLogIndex = 2
+	if rd := leader.Step(refuse); rd.Messages != nil {
+		t.Errorf("an old refusal made the leader send %+v", rd.Messages)
+	}
+}
+
 // exchange passes messages between the leader (node 1) and node 2 until
 // neither has more to say, and returns the number of round trips.
 func exchange(leader, follower *Node, toFollower []Message) int {
@@ -328,26 +349,158 @@ func TestFarBehindFollowerGetsSnapshot(t *testing.T) {
 	}
 }
 
-// A follower may need a while to store a snapshot. Until then it refuses
-// everything else, which must not make the leader send the snapshot again.
-func TestSnapshotIsNotResentAtOnce(t *testing.T) {
-	leader := elect(t, State{HardState: HardState{Term: 1}, Entries: logOf(1, 1, 1, 1)})
-	leader.Step(ack(3, 2, 5))
-	leader.Compact(5, []byte("state"), 0)
-	refuse := Message{Type: AppendEntriesReply, From: 2, To: 1, Term: 2, PrevLogIndex: 4, ConflictIndex: 1}
-	if rd := leader.Step(refuse); len(rd.Messages) != 1 || rd.Messages[0].Type != InstallSnapshot {
-		t.Fatalf("sent %+v, want a snapshot", rd.Messages)
+// leaderWithSnapshot returns a leader of term 2 whose log starts after entry 5,
+// and which sends its snapshot in chunks of two bytes.
+func leaderWithSnapshot(data string) *Node {
+	cfg := testConfig(3)
+	cfg.SnapshotChunk = 2
+	n := New(cfg, State{HardState: HardState{Term: 1}, Entries: logOf(1, 1, 1, 1)})
+	tick(n, testElectionTicks)
+	n.Step(Message{Type: RequestVoteReply, From: 3, To: 1, Term: 2, Granted: true})
+	n.Step(ack(3, 2, 5))
+	n.Compact(5, []byte(data), 0)
+	return n
+}
+
+// refusal is what an empty node 2 answers to a heartbeat after entry prev.
+func refusal(prev uint64) Message {
+	return Message{Type: AppendEntriesReply, From: 2, To: 1, Term: 2, PrevLogIndex: prev, ConflictIndex: 1}
+}
+
+func chunkAck(offset uint64) Message {
+	return Message{Type: InstallSnapshotReply, From: 2, To: 1, Term: 2, SnapshotIndex: 5, Offset: offset}
+}
+
+// requireChunk checks that the only message is a chunk with this content.
+func requireChunk(t *testing.T, rd Ready, offset uint64, data string, done bool) {
+	t.Helper()
+	if len(rd.Messages) != 1 {
+		t.Fatalf("sent %+v, want one chunk", rd.Messages)
 	}
-	refuse.PrevLogIndex = 5
-	if rd := leader.Step(refuse); rd.Messages != nil {
-		t.Errorf("sent %+v while the snapshot is on its way", rd.Messages)
+	m := rd.Messages[0]
+	if m.Type != InstallSnapshot || m.Offset != offset || string(m.Snapshot.Data) != data || m.Done != done {
+		t.Fatalf("sent %+v with %+v, want %q at %d, done %v", m, m.Snapshot, data, offset, done)
 	}
-	for range snapshotPatience { // it seems to be lost
+}
+
+func TestSnapshotIsSentInChunks(t *testing.T) {
+	leader := leaderWithSnapshot("state")
+	requireChunk(t, leader.Step(refusal(4)), 0, "st", false)
+
+	// Refusals only mean that the follower does not have all of it yet.
+	if rd := leader.Step(refusal(5)); rd.Messages != nil {
+		t.Errorf("sent %+v while a chunk is on its way", rd.Messages)
+	}
+	requireChunk(t, leader.Step(chunkAck(2)), 2, "at", false)
+	if rd := leader.Step(chunkAck(2)); rd.Messages != nil {
+		t.Errorf("a repeated answer made the leader send %+v", rd.Messages)
+	}
+	requireChunk(t, leader.Step(chunkAck(4)), 4, "e", true)
+
+	// The follower has it all, and wants the entries after it.
+	leader.Propose([]byte("x"))
+	rd := leader.Step(ack(2, 2, 5))
+	if len(rd.Messages) != 1 || rd.Messages[0].Type != AppendEntries || len(rd.Messages[0].Entries) != 1 {
+		t.Errorf("sent %+v, want entry 6", rd.Messages)
+	}
+}
+
+// While a large snapshot travels, the follower must keep hearing from the
+// leader. Otherwise it stands for election and the transfer starts again, for
+// ever.
+func TestHeartbeatsContinueDuringSnapshot(t *testing.T) {
+	leader := leaderWithSnapshot("state")
+	leader.Step(refusal(4))
+	rd := tick(leader, testHeartbeatTicks)
+	for _, m := range rd {
+		if m.To == 2 && (m.Type != AppendEntries || len(m.Entries) != 0 || m.PrevLogIndex != 5) {
+			t.Errorf("sent %+v, want an empty heartbeat after entry 5", m)
+		}
+	}
+	if len(rd) != 2 {
+		t.Errorf("sent %d messages, want a heartbeat for each follower", len(rd))
+	}
+}
+
+func TestLostChunkIsSentAgain(t *testing.T) {
+	leader := leaderWithSnapshot("state")
+	leader.Step(refusal(4))
+	leader.Step(chunkAck(2))
+	var again []Message
+	for range chunkPatience {
 		leader.Step(ack(3, 2, 5))
-		tick(leader, testHeartbeatTicks)
+		for _, m := range tick(leader, testHeartbeatTicks) {
+			if m.Type == InstallSnapshot {
+				again = append(again, m)
+			}
+		}
 	}
-	if rd := leader.Step(refuse); len(rd.Messages) != 1 || rd.Messages[0].Type != InstallSnapshot {
-		t.Errorf("sent %+v, want the snapshot again", rd.Messages)
+	if len(again) != 1 || again[0].Offset != 2 {
+		t.Errorf("sent %+v, want the chunk at 2 once more", again)
+	}
+}
+
+// A follower that restarts has lost the chunks it had collected.
+func TestSnapshotStartsAgainAfterFollowerRestart(t *testing.T) {
+	leader := leaderWithSnapshot("state")
+	leader.Step(refusal(4))
+	leader.Step(chunkAck(2))
+	leader.Step(chunkAck(0))
+	for range chunkPatience {
+		leader.Step(ack(3, 2, 5))
+		for _, m := range tick(leader, testHeartbeatTicks) {
+			if m.Type == InstallSnapshot && m.Offset == 0 {
+				return
+			}
+		}
+	}
+	t.Error("the leader did not start again")
+}
+
+func chunk(offset uint64, data string, done bool) Message {
+	return Message{Type: InstallSnapshot, From: 2, To: 1, Term: 4, Offset: offset, Done: done,
+		Snapshot: &Snapshot{Index: 3, Term: 2, Data: []byte(data)}}
+}
+
+func TestFollowerCollectsChunks(t *testing.T) {
+	n := New(testConfig(3), State{HardState: HardState{Term: 4}})
+	for _, step := range []struct {
+		name string
+		m    Message
+		want uint64 // the offset the follower asks for next
+	}{
+		{"first", chunk(0, "ab", false), 2},
+		{"repeated", chunk(0, "ab", false), 2},
+		{"one is missing", chunk(4, "e", true), 2},
+		{"second", chunk(2, "cd", false), 4},
+	} {
+		rd := n.Step(step.m)
+		if rd.Snapshot != nil {
+			t.Fatalf("%s: installed an incomplete snapshot", step.name)
+		}
+		requireMessages(t, rd.Messages, []Message{{
+			Type: InstallSnapshotReply, From: 1, To: 2, Term: 4, SnapshotIndex: 3, Offset: step.want,
+		}})
+	}
+	rd := n.Step(chunk(4, "e", true))
+	if rd.Snapshot == nil || string(rd.Snapshot.Data) != "abcde" {
+		t.Fatalf("installed %+v, want abcde", rd.Snapshot)
+	}
+	if m := rd.Messages[0]; m.Type != AppendEntriesReply || !m.Success || m.MatchIndex != 3 {
+		t.Errorf("answered %+v, want success with match 3", m)
+	}
+}
+
+// Two leaders may encode their stores differently, so their chunks must not be
+// mixed.
+func TestChunksOfDifferentLeadersAreNotMixed(t *testing.T) {
+	n := New(testConfig(3), State{HardState: HardState{Term: 4}})
+	n.Step(chunk(0, "ab", false))
+	next := chunk(2, "cd", true)
+	next.From, next.Term = 3, 5
+	rd := n.Step(next)
+	if rd.Snapshot != nil || rd.Messages[0].Offset != 0 {
+		t.Errorf("installed %+v, answered %+v, want a request to start again", rd.Snapshot, rd.Messages)
 	}
 }
 
@@ -369,7 +522,7 @@ func TestInstallSnapshot(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.start.HardState.Term = 4
 			n := New(testConfig(3), tt.start)
-			rd := n.Step(Message{Type: InstallSnapshot, From: 2, To: 1, Term: 4, Snapshot: &snap})
+			rd := n.Step(Message{Type: InstallSnapshot, From: 2, To: 1, Term: 4, Snapshot: &snap, Done: true})
 			if installed := rd.Snapshot != nil; installed != tt.wantInstall {
 				t.Errorf("installed = %v, want %v", installed, tt.wantInstall)
 			}

@@ -43,7 +43,8 @@ const (
 	RequestVoteReply
 	AppendEntries // with no entries it is a heartbeat
 	AppendEntriesReply
-	InstallSnapshot // answered with an AppendEntriesReply
+	InstallSnapshot
+	InstallSnapshotReply // asks for more; AppendEntriesReply says that all of it is stored
 )
 
 func (t MsgType) String() string {
@@ -58,6 +59,8 @@ func (t MsgType) String() string {
 		return "AppendEntriesReply"
 	case InstallSnapshot:
 		return "InstallSnapshot"
+	case InstallSnapshotReply:
+		return "InstallSnapshotReply"
 	}
 	return fmt.Sprintf("MsgType(%d)", uint8(t))
 }
@@ -102,8 +105,13 @@ type Message struct {
 	MatchIndex    uint64 // on success: the follower's log matches up to here
 	ConflictIndex uint64 // on failure: where the leader should resume
 
-	// InstallSnapshot.
-	Snapshot *Snapshot
+	// InstallSnapshot carries one chunk, as in Figure 13: Snapshot.Data holds
+	// only the bytes from Offset on, and Done marks the last chunk. In the reply,
+	// Offset is how much of snapshot SnapshotIndex the follower has.
+	Snapshot      *Snapshot
+	Offset        uint64
+	Done          bool
+	SnapshotIndex uint64
 }
 
 // HardState is the state Figure 2 requires on stable storage, log aside.
@@ -184,6 +192,9 @@ type Config struct {
 
 	// MaxEntries caps the entries in one AppendEntries. 0 means 1024.
 	MaxEntries int
+	// SnapshotChunk is the number of bytes of a snapshot sent at once. 0 means
+	// 256 KiB.
+	SnapshotChunk int
 
 	Rand    env.Rand
 	Buggify env.Buggify // nil outside the simulator

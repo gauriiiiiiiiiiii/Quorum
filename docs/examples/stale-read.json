@@ -10,6 +10,7 @@
     "MaxEntries": 1,
     "SnapshotEvery": 0,
     "KeepEntries": 2,
+    "SnapshotChunk": 4096,
     "TornWrites": false,
     "Buggify": false,
     "CalmAt": 10000000,

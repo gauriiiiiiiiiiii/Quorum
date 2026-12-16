@@ -19,8 +19,9 @@ const (
 	// outboxSize is how many messages may wait for a slow peer. More are
 	// dropped, which Raft handles like any other lost message.
 	outboxSize = 1024
-	// maxMessageSize must fit a whole snapshot.
-	maxMessageSize = 512 << 20
+	// maxMessageSize is far more than Raft ever sends at once: 1 MiB of entries,
+	// or one larger entry, or a chunk of a snapshot.
+	maxMessageSize = 16 << 20
 
 	reconnectPause = 100 * time.Millisecond
 )

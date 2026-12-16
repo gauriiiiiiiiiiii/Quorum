@@ -200,7 +200,7 @@ func TestSnapshotFromLeaderIsInstalled(t *testing.T) {
 	disk := newDisk()
 	h := newHarness(t, 3, disk, nil)
 	h.Handle(Input{Message: &raft.Message{
-		Type: raft.InstallSnapshot, From: 2, To: 1, Term: 1,
+		Type: raft.InstallSnapshot, From: 2, To: 1, Term: 1, Done: true,
 		Snapshot: &raft.Snapshot{Index: 5, Term: 1, Data: store.Snapshot()},
 	}})
 	if len(h.sent) != 0 {
@@ -222,7 +222,7 @@ func TestSnapshotAndEntriesInOneBatch(t *testing.T) {
 	disk := newDisk()
 	h := newHarness(t, 3, disk, nil)
 	h.Handle(
-		Input{Message: &raft.Message{Type: raft.InstallSnapshot, From: 2, To: 1, Term: 1,
+		Input{Message: &raft.Message{Type: raft.InstallSnapshot, From: 2, To: 1, Term: 1, Done: true,
 			Snapshot: &raft.Snapshot{Index: 5, Term: 1, Data: store.Snapshot()}}},
 		Input{Message: &raft.Message{Type: raft.AppendEntries, From: 2, To: 1, Term: 1,
 			PrevLogIndex: 5, PrevLogTerm: 1, LeaderCommit: 6,

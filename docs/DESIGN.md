@@ -191,6 +191,13 @@ test fills every field by reflection and checks that nothing gets lost.
   answers (thesis 6.2) **(call)**. Safety does not need it, but clients that wait
   at a cut-off leader are told to go elsewhere.
 
+- **A refusal may point before the match.** It names the start of the follower's
+  whole conflicting term. The leader resumes after the last entry known to match,
+  and judges whether an answer is old by the entry it refuses, not by this hint.
+- **Snapshots travel in chunks** (Figure 13), 256 KiB each, one at a time. In one
+  piece, a large one holds up the heartbeats behind it until the follower stands
+  for election. Heartbeats continue between the chunks.
+
 Two optimizations from the paper and thesis are included, because without them
 recovery is painfully slow: a refused `AppendEntries` says where to resume (end
 of 5.3), and the leader sends new entries without waiting for earlier answers.
@@ -369,7 +376,8 @@ should not happen. It has not happened so far.
 
 Liveness: within 8 s of the start of the calm phase all nodes must agree on a
 leader and keep it (`stable-leader`), and every client operation must be answered
-within 8 s (`client-progress`).
+within 8 s (`client-progress`). At the end of the run every node must know at
+least the entries that were committed by then (`catch-up`).
 
 **The checkers had bugs too.** Twice a correct run was reported as a failure:
 in 72 of 10,000 seeds, because a snapshot and the entries after it were looked
@@ -464,8 +472,8 @@ note 03 tells what was missing.
 - **No PreVote.** A node that returns from a partition can force one needless
   election.
 - **Everything in memory.** The store must fit into memory, and a snapshot
-  writes all of it while the node waits. Messages are limited to 512 MiB, and so
-  is the snapshot.
+  writes all of it while the node waits. From about 50 MB on, that can take
+  longer than the default election timeout.
 - **Sessions are never removed.** Each client ID that ever wrote costs a little
   memory for ever.
 - **One sync at a time.** A write takes a sync on the leader and then one on a
@@ -507,3 +515,6 @@ alternative rejected.
 | 2026-12-15 | Client logic shared by simulator and HTTP client | Retry rules are easy to get wrong, so test them in the simulator | Two clients |
 | 2026-12-15 | Toxiproxy with one proxy per direction | Links can fail one way only | One proxy per node |
 | 2026-12-15 | Chaos test has roaming clients and frozen leaders | Without them it missed the planted stale-read bug | Loyal clients only |
+| 2026-12-16 | Snapshots in chunks, inside `raft` | A 10 MB snapshot over 100 Mbit/s never arrived; in `raft` the simulator tests it | Split messages in the transport |
+| 2026-12-16 | Check `catch-up` | A follower could stay behind for ever and no check noticed | Only `stable-leader` and `client-progress` |
+| 2026-12-16 | Chunk size from a plan stream of its own | Splits small simulated snapshots, and leaves the rest of each plan as it was | A fixed size |

@@ -10,8 +10,8 @@ linearizability: no order of the 2 operations on key "k1" explains their results
 
                                before    after
 faults + client operations        134        8
-events until failure             8925     1575
-trace lines                      2520      265
+events until failure             8921     1575
+trace lines                      2514      265
 ```
 
 Six faults and two operations are left: one `put` and one `get`. These are the
