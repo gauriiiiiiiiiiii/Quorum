@@ -8,9 +8,13 @@ func (n *Node) becomeFollower(term uint64, leader NodeID) {
 	if term > n.term || n.cfg.Bugs.ResetVoteSameTerm {
 		n.votedFor = None
 	}
+	if n.role == Leader {
+		n.resetElectionTimer() // do not stand again at once
+	}
 	n.term = term
 	n.role = Follower
 	n.leader = leader
+	n.reads = nil
 }
 
 // campaign starts an election for a new term (5.2).
@@ -23,7 +27,10 @@ func (n *Node) campaign() {
 	n.resetElectionTimer()
 	for _, peer := range n.cfg.Peers {
 		if peer != n.cfg.ID {
-			n.send(Message{Type: RequestVote, To: peer, LastLogIndex: n.lastIndex, LastLogTerm: n.lastTerm})
+			n.send(Message{
+				Type: RequestVote, To: peer,
+				LastLogIndex: n.log.lastIndex(), LastLogTerm: n.log.lastTerm(),
+			})
 		}
 	}
 	n.maybeWin()
@@ -33,15 +40,26 @@ func (n *Node) campaign() {
 // two majorities share a node and a node votes once per term, so at most one
 // candidate per term gets here.
 func (n *Node) maybeWin() {
-	if len(n.votes) <= len(n.cfg.Peers)/2 {
-		return
+	if len(n.votes) >= n.majority() {
+		n.becomeLeader()
 	}
+}
+
+func (n *Node) becomeLeader() {
 	n.role = Leader
 	n.leader = n.cfg.ID
-	// A leader's election timer does not run. Reset it now so that it starts
-	// fresh whenever this node steps down.
-	n.resetElectionTimer()
-	n.broadcastHeartbeat()
+	n.electionElapsed = 0 // from here on it times heardFromMajority
+	n.readRound = 0
+	n.reads = nil
+	n.progress = map[NodeID]*progress{}
+	for _, peer := range n.cfg.Peers {
+		n.progress[peer] = &progress{next: n.log.lastIndex() + 1, probing: true}
+	}
+	// Entries from earlier terms can only be committed together with one from
+	// this term (5.4.2). Write one now rather than wait for a client.
+	n.appendAsLeader(nil)
+	n.broadcast()
+	n.maybeCommit()
 }
 
 // handleRequestVote answers a RequestVote from the current term (5.2, 5.4.1).
@@ -56,12 +74,13 @@ func (n *Node) handleRequestVote(m Message) {
 }
 
 // upToDate reports whether a log ending at (index, term) is at least as up to
-// date as ours: the later last term wins, then the longer log (5.4.1).
+// date as ours: the later last term wins, then the longer log (5.4.1). This
+// keeps a node that misses committed entries from becoming leader.
 func (n *Node) upToDate(index, term uint64) bool {
-	if term != n.lastTerm {
-		return term > n.lastTerm
+	if term != n.log.lastTerm() {
+		return term > n.log.lastTerm()
 	}
-	return index >= n.lastIndex
+	return index >= n.log.lastIndex()
 }
 
 func (n *Node) handleVoteReply(m Message) {
@@ -72,26 +91,12 @@ func (n *Node) handleVoteReply(m Message) {
 	n.maybeWin()
 }
 
-// handleAppendEntries accepts the sender as leader of the current term. A candidate
-// that sees one has lost the election (5.2).
-func (n *Node) handleAppendEntries(m Message) {
-	n.becomeFollower(m.Term, m.From)
-	n.resetElectionTimer()
-	n.send(Message{Type: AppendEntriesReply, To: m.From, Success: true})
-}
-
-func (n *Node) broadcastHeartbeat() {
-	n.heartbeatElapsed = 0
-	for _, peer := range n.cfg.Peers {
-		if peer != n.cfg.ID {
-			n.send(Message{Type: AppendEntries, To: peer})
-		}
-	}
-}
-
 // resetElectionTimer restarts the timer with a new random timeout. The spread
 // makes it likely that one node stands well before the others (5.2).
 func (n *Node) resetElectionTimer() {
 	n.electionElapsed = 0
 	n.electionTimeout = n.cfg.ElectionTicks + n.cfg.Rand.IntN(n.cfg.ElectionTicks)
+	if n.cfg.Buggify.At("short-election-timeout") {
+		n.electionTimeout = n.cfg.HeartbeatTicks
+	}
 }

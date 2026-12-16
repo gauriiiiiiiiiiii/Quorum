@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"runtime/debug"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -30,6 +31,9 @@ func newSweepCommand() *cobra.Command {
 			if seeds < 1 || parallel < 1 {
 				return errors.New("--seeds and --parallel must be at least 1")
 			}
+			// Simulations make a lot of short-lived garbage and need little
+			// memory, so let the collector run less often.
+			debug.SetGCPercent(800)
 			start := time.Now()
 			results := sweep.Run(sweep.Config{
 				FirstSeed: first, Seeds: seeds, Parallel: parallel,

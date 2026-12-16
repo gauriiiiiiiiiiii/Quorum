@@ -2,9 +2,10 @@
 
 *A replicated key-value store where every failure can be replayed from one seed.*
 
-Status: milestone 1 is built; the rest is design. Decisions marked
+Status: everything described here is built and tested. Decisions marked
 **(call)** were made by the designer, not stated in the build prompt, and are
-open to change. Everything else comes from the build prompt.
+open to change. Everything else comes from the build prompt. New to the project?
+Read [PROJECT-EXPLAINED.md](PROJECT-EXPLAINED.md) first.
 
 ---
 
@@ -38,8 +39,10 @@ function, and every non-obvious decision written down with its alternatives.
 
 **Non-goals (v1)**
 
-Membership changes, multi-Raft sharding, cross-key transactions, TLS,
-production deployment, a web UI, PreVote, leader leases, CheckQuorum.
+Membership changes, multi-Raft sharding, cross-key transactions, TLS and
+logins, a web UI, PreVote, leader leases. The project can be deployed with
+Docker or as a plain process (see [OPERATIONS.md](OPERATIONS.md)), but it is not
+meant to hold data that matters.
 
 **Anti-goals** (the project fails if these happen, even if tests pass)
 
@@ -52,17 +55,16 @@ production deployment, a web UI, PreVote, leader leases, CheckQuorum.
 
 ## 3. Constraints
 
-- Go, standard library first. Installed toolchain: Go 1.25.14 **(call:** set
-  `go 1.25` in `go.mod`; upgrade later if wanted**)**.
-- Module path `github.com/gauriiiiiiiiiiii/quorum` **(call:** username taken from the
-  local `gh`/git config; confirm**)**.
-- Allowed dependencies: `porcupine` (linearizability), `cobra` (CLI), and the
-  real-mode transport library chosen in milestone 6.
+- Go 1.25, standard library first. This is the version installed on the
+  development machine, so it is also what the Docker image and CI use.
+- Module path `github.com/gauriiiiiiiiiiii/quorum`, matching the GitHub repository.
+- Dependencies: `porcupine` (linearizability), `cobra` (CLI), `grpc` and
+  `protobuf` (messages between real nodes). gRPC is pinned to v1.84.1, because
+  v1.86 needs Go 1.26.
 - In `internal/raft`, `internal/kv`, `internal/driver`, `internal/wal`,
-  `internal/sim`, `internal/workload`, `internal/check`: no goroutines, no
-  `time.Now`, no `time.Sleep`, no global `math/rand`, no map iteration where
-  order can reach an output.
-- One milestone at a time, plan first, stop for review after each.
+  `internal/sim`, `internal/workload`, `internal/check`, `internal/shrink`: no
+  goroutines, no real clock, no global `math/rand`, no map iteration where order
+  can reach an output. `test/purity_test.go` enforces all but the last.
 
 ## 4. Approaches considered
 
@@ -92,11 +94,11 @@ inline while the run executes. See 7.3.
 ```
 Seed ──> Plan generator ──> Plan (fault windows, crash/restart times, client op lists)
                               │
-Seed ──> Simulator core (event queue, virtual clock, named RNG streams)
+Seed ──> Simulator core (event queue, virtual clock, random choices)
                               │ next event
                               ▼
 Sim clients ──> Driver ──> Raft node        Driver <──> Sim network
-     │            │   └──> KV store         Driver <──> WAL ──> Sim file
+     │            │   └──> KV store         Driver <──> WAL ──> Sim disk
      │ ops        │ status after every step
      ▼            ▼
   History ──> Checkers ──on failure──> Trace replay + shrinker
@@ -109,14 +111,15 @@ Sim clients ──> Driver ──> Raft node        Driver <──> Sim network
 | `internal/raft` | Pure Raft state machine. No I/O. | yes |
 | `internal/kv` | KV state machine, client dedup table, snapshot encode/decode. | yes |
 | `internal/driver` | Glue: feeds inputs to the node, persists, sends, applies. **(call)** | yes |
-| `internal/wal` | Record framing with CRC32, replay, torn-tail repair, over `env.File`. **(call)** | yes |
-| `internal/env` | Interfaces: `Rand`, `Transport`, `File`/`Disk`, `Clock`. | yes |
-| `internal/sim` | Event loop, virtual clock, RNG streams, sim network, sim disk, plan. | sim only |
-| `internal/workload` | Simulated clients, history recorder. | sim only |
+| `internal/wal` | What the files contain: records with CRC32-C, replay, recovery. **(call)** | yes |
+| `internal/codec` | Small binary encoder and decoder for commands, records and snapshots. | yes |
+| `internal/env` | Interfaces: `Rand`, `Disk`, `Buggify`. | yes |
+| `internal/sim` | Event loop, virtual clock, random choices, sim network, sim disk, plan, trace. | sim only |
+| `internal/workload` | Client logic: find the leader, retry safely. | yes |
 | `internal/check` | Invariants, Porcupine model, liveness. | checker reused by real-mode chaos test |
 | `internal/shrink` | Plan minimizer. | sim only |
 | `internal/sweep` | Runs many simulations in parallel, one goroutine each. **(call)** | sim only |
-| `internal/real` | Network transport, `os.File` disk, HTTP API, the only goroutines. | real only |
+| `internal/real` | gRPC transport, files, HTTP API and client. Besides `sweep`, the only goroutines. | real only |
 | `internal/bugs` | `Flags` struct for planted bugs, all false by default. | yes |
 | `cmd/quorum` | CLI: `sim`, `sweep`, `shrink`, `node`, `bench`. | |
 
@@ -132,52 +135,34 @@ the simulator would be testing a copy.
 ### 6.1 API
 
 ```go
-type NodeID uint64 // 1..N, 0 means "none"
-
-type Node struct{ /* unexported */ }
-
-func New(cfg Config, restored Restored) *Node
-func (n *Node) Tick() Ready                 // one unit of logical time
-func (n *Node) Step(m Message) Ready        // a message from a peer
-func (n *Node) Propose(data []byte) Ready   // a client command (leader only)
-func (n *Node) ReadIndex(reqID uint64) Ready // milestone 3
-func (n *Node) Status() Status              // read-only view for checkers and traces
-
-type Config struct {
-    ID             NodeID
-    Peers          []NodeID   // all members, sorted, including ID
-    ElectionTicks  int        // timeout drawn from [ElectionTicks, 2*ElectionTicks)
-    HeartbeatTicks int
-    Rand           env.Rand   // only source of randomness
-    Bugs           bugs.Flags
-}
-
-type HardState struct {
-    Term     uint64
-    VotedFor NodeID
-}
+func New(cfg Config, st State) *Node                      // st is what was on disk
+func (n *Node) Tick() Ready                               // one unit of logical time
+func (n *Node) Step(m Message) Ready                      // a message from a peer
+func (n *Node) Propose(commands ...[]byte) (uint64, Ready) // client writes (leader only)
+func (n *Node) ReadIndex(ids ...uint64) (bool, Ready)     // client reads (leader only)
+func (n *Node) Compact(index uint64, data []byte, keep uint64) // a snapshot was taken
+func (n *Node) State() State                              // everything that belongs on disk
+func (n *Node) Status() Status                            // view for checkers and operators
 
 type Ready struct {
-    HardState  *HardState  // non-nil if changed; durable before Messages leave
-    Entries    []Entry     // to persist; Entries[0].Index <= last index means "truncate from there, then append"
-    Messages   []Message   // send only after HardState and Entries are durable
-    Committed  []Entry     // apply to the KV store, in order
-    ReadStates []ReadState // milestone 3: reads now safe at a given index
-    Snapshot   *Snapshot   // milestone 5: install this snapshot
+    HardState  *HardState  // these three must be durable before anything below happens
+    Entries    []Entry     // an entry with a known index replaces it and all later ones
+    Snapshot   *Snapshot
+    Messages   []Message
+    Committed  []Entry     // to apply, in order
+    ReadStates []ReadState // reads that are safe once their index has been applied
 }
 ```
 
 Every input returns the `Ready` caused by that input. There is no separate
-`HasReady`/`Advance` handshake **(call)**: the driver does not feed the node a
-new input until the previous `Ready` is fully handled (see 6.3), so the node
-never has two outstanding.
+`HasReady`/`Advance` handshake **(call)**: the driver does not feed the node new
+input until the previous `Ready` is fully handled. `Ready.Merge` joins the
+outputs of several inputs, so that they share one disk sync.
 
 `Message` is one flat struct with a `Type` field. The types are named after the
-paper's RPCs: `RequestVote`, `RequestVoteReply`, `AppendEntries`,
-`AppendEntriesReply`, later `InstallSnapshot` and its reply. A heartbeat is an
-`AppendEntries` with no entries. One `AppendEntries` carries at most
-`MaxEntriesPerMessage` entries; planted bug 2 depends on that (section 9). Messages are plain Go structs; the wire encoding
-lives in `internal/real` and can change without touching Raft.
+paper's RPCs. A heartbeat is an `AppendEntries` with no entries. `internal/real`
+translates messages to protobuf, so Raft does not know about the wire format. A
+test fills every field by reflection and checks that nothing gets lost.
 
 ### 6.2 Rules that are easy to get wrong
 
@@ -193,51 +178,65 @@ lives in `internal/real` and can change without touching Raft.
   workload, and ReadIndex is unsafe because the leader does not yet know the
   true commit index (Raft thesis 6.4). The build prompt does not mention this;
   it is required for linearizable reads.
-- **Log has a base index from the start (call).** The log type stores
-  `(baseIndex, baseTerm, entries)` from milestone 2, even though compaction
-  arrives in milestone 5. Retrofitting an offset into index arithmetic is the
-  classic source of off-by-one bugs.
+- **All index arithmetic lives in `log.go` (call).** The log has a base index,
+  because old entries are dropped after a snapshot.
 - **ReadIndex acks must belong to the read.** The heartbeat round that
   confirms leadership carries a round number; acks from an earlier round do
   not count.
+- **The commit index a follower takes over** is limited to the entries that the
+  message itself covers (Figure 2, AppendEntries step 5).
+- **Truncate only at a real conflict.** A delayed old message must not remove
+  newer entries.
+- **A leader without a majority steps down** after an election timeout without
+  answers (thesis 6.2) **(call)**. Safety does not need it, but clients that wait
+  at a cut-off leader are told to go elsewhere.
+
+Two optimizations from the paper and thesis are included, because without them
+recovery is painfully slow: a refused `AppendEntries` says where to resume (end
+of 5.3), and the leader sends new entries without waiting for earlier answers.
 
 ### 6.3 Driver
 
-The driver owns one node, one KV store and one WAL. It is a resumable state
-machine, never blocking:
+The driver owns one node, one KV store and the files. It is a resumable state
+machine and never blocks:
 
 ```
-Handle(input):
-    if persisting: queue input; return
-    ready = node.Tick() | node.Step(m) | node.Propose(cmd) | ...
-    if ready has HardState or Entries:
-        wal.Append(...); file.Sync()      // completion reported later
-        persisting = true; hold ready
+Handle(inputs...):
+    if syncing: queue inputs (drop ticks); return
+    ready = all ticks and messages in order
+            + one Propose for all writes + one ReadIndex for all reads
+    if ready has HardState, Entries or Snapshot:
+        write them; start a sync; hold ready
     else:
         finish(ready)
 
-SyncDone():                                // called by the environment
-    persisting = false
+SyncDone():                    // called by the environment
     finish(held ready)
-    drain queued inputs in arrival order
+    Handle(queued inputs...)   // one batch: group commit
 
 finish(ready):
-    transport.Send(ready.Messages)
-    apply ready.Committed to KV; answer waiting clients
-    serve ready.ReadStates once applied index has caught up
+    send messages; load a received snapshot
+    apply committed entries; answer their clients
+    answer reads whose index has been applied
+    answer requests that lost their leader
+    maybe take a snapshot
 ```
 
 In real mode `SyncDone` is called right after `f.Sync()` returns. In the
-simulator it is called from a scheduled event, which is how slow fsync is
-modelled. **(call)** A node handles nothing else while its fsync is pending,
-exactly as a blocking real-mode loop would behave. The alternative, letting
-the node keep processing while writes are in flight, needs the
-`Ready`/`Advance` bookkeeping etcd uses and buys throughput this project does
-not need.
+simulator it is called from a scheduled event, which is how slow disks are
+modelled. **(call)** A node handles nothing while its sync is pending, exactly
+as a blocking loop would behave. The alternative, letting the leader sync in
+parallel with its followers (thesis 10.2.1), would save about one sync per write
+and needs more bookkeeping. It is in [IDEAS.md](IDEAS.md).
 
 The leader counts itself in the majority as soon as it appends. That is safe
-here because its `AppendEntries` messages, and therefore every reply, are released
-only after its own write is durable.
+here because its `AppendEntries` messages, and therefore every reply, are
+released only after its own write is durable.
+
+On every start the driver rewrites the log file before anything else. That
+removes a torn record, and makes sure that what was read is on the disk and not
+only in the operating system's cache. Without it, a node could act on data that
+a second crash then removes.
 
 ## 7. Simulator
 
@@ -248,10 +247,9 @@ Virtual time is an `int64` count of microseconds. The loop pops the smallest
 the event is scheduled. That pair is a total order, so there are no ties to
 break by chance.
 
-Event kinds: node tick, deliver message, client invoke, client timeout, fault
-start, fault end, crash, restart, fsync done. Each node has an incarnation
-number that increases on crash; events addressed to an old incarnation are
-discarded.
+Event kinds: node tick, message, client request, reply, client timers, fault
+start and end, crash, restart, sync done. Each node has a boot number that
+increases on every start; ticks and syncs of an earlier boot are discarded.
 
 After every event the loop (1) appends the event and the touched node's
 status to the trace, (2) runs the incremental checkers. A failed check stops
@@ -259,43 +257,33 @@ the run and reports seed, time and event number.
 
 ### 7.2 Randomness
 
-One `uint64` seed. Each component gets its own stream, derived by **name**:
+One `uint64` seed. Plans are generated from ordinary streams, derived from the
+seed and a name, so that a new stream does not change what old ones produce.
 
-```go
-func Stream(seed uint64, name string) *rand.Rand {
-    return rand.New(rand.NewPCG(seed, fnv64a(name)))
-}
-```
-
-Streams: `plan`, `net/1>2` (one per directed link), `node/3/timeout`,
-`node/3/phase` (when its first tick falls), `disk/2`, `client/4`, `buggify`. Deriving by name rather than by order means
-adding a stream in a later milestone does not change what existing streams
-produce, so old failing seeds keep failing the same way.
+Choices made *during* a run use `dice` instead **(call)**. Each choice depends
+on the seed, the component (such as `net/n1>n2`) and the current virtual time,
+but not on how many choices came before. With ordinary streams, removing one
+message shifted the luck of every later message on that link, and the shrinker
+could hardly remove anything.
 
 ### 7.3 The plan
 
-Before the loop starts, `GeneratePlan(seed, cfg)` produces a plain data
-structure:
+Before the loop starts, `GeneratePlan(seed, nodes)` produces plain data: the
+cluster size, delay and sync times, snapshot settings, the faults with their
+start and end, and each client's operations with their start times. Chaos lasts
+10 s, then 10 s are calm.
 
-- fault windows: `{kind, from, until, params}` for partition (two groups),
-  per-link drop rate, duplicate rate, delay spike, slow fsync;
-- crash and restart times, with a flag for tearing the last write. The target is
-  either a fixed node or "whoever leads at that moment", looked up when the event
-  fires. The plan cannot know in advance who will lead, and Figure 8 needs
-  leaders to crash;
-- per-client operation lists: `{kind, key, value, thinkTime}`;
-- the chaos/calm boundary.
+Faults: partition, drop, duplicate, delay-spike, slow-disk, crash,
+crash-on-sync, leader-churn. A crash hits a fixed node or whoever leads at that
+moment, because the plan cannot know who that will be. Crash-on-sync and
+leader-churn were added when measurements showed that planted bugs 1 and 2 were
+hard to reach. They are general faults in every seed's mix, not scripts for
+those bugs.
 
-`Run(seed, plan)` executes it. Per-message choices inside a window (is this
-message dropped, how long is it delayed) come from the link's stream during
-the run. Each message draws the same number of values whether or not a fault is
-active, so removing a fault does not shift later draws on that link.
-
-The plan is what the shrinker edits: it deletes a window, a crash or a client
-op and reruns. Because fault rates per seed are drawn when the plan is
-generated, different seeds stress different things. Removing an item can still
-change which messages are sent, so a shrunk run is not a strict sub-run of
-the original; the shrinker only requires that the same check still fails.
+`Run(seed, plan)` executes a plan. The shrinker edits it: it deletes a fault or
+a client operation and runs again. Removing an item can still change which
+messages are sent, so a shrunk run is not a strict part of the original; the
+shrinker only requires that the same check still fails.
 
 ### 7.4 Network and disk
 
@@ -307,25 +295,29 @@ independently of node-to-node partitions: a client must be able to reach a
 leader that has been cut off from its peers, or the stale-read bug (planted
 bug 6) can never show.
 
-**Disk.** `env.File` is byte-level: `Append`, `Sync`, `ReadAll`, `Truncate`,
-plus named files and atomic rename for snapshots. The sim file keeps a synced
-prefix and an unsynced tail. A crash drops the tail; with tearing enabled it
-keeps a random-length prefix of the tail instead. The WAL, which is shared
-code, frames each record as `length | crc32 | payload`, and on replay cuts the
-file at the first record that is short or fails its checksum.
+**Disk.** `env.Disk` has four calls: `Read`, `Append`, `Replace` (atomic) and
+`Sync`. The simulated disk keeps synced contents and a list of pending writes.
+On a crash, some number of the pending writes had been carried out. Replaced
+files among them are complete. Appended bytes are lost, or, with torn writes on,
+a random part from the front is kept. The shared `wal` package frames each
+record as `length | crc32c | payload` and stops replay at the first record that
+is short or fails its checksum.
+
+`env.Disk` has no error results **(call)**. A node that cannot trust its disk
+must not take part, so the real implementation stops the process on any write
+error. Trying an `fsync` again after a failure is not safe.
 
 The model assumes an honest disk: synced bytes are never lost or corrupted.
 Raft itself assumes this; it is listed under limitations.
 
 ### 7.5 Buggify
 
-A few sites in shared code ask an injected `Buggify(site)` (passed in through
-config like `bugs.Flags`, because a global would be shared by parallel
-simulations) and, when it returns true,
-take a legal but unusual path: a very short election timeout, a delayed apply,
-a heartbeat skipped. In real mode it always returns false. In simulation it is
-enabled per site per seed, then fires with low probability from the `buggify`
-stream.
+Three places in shared code ask an injected `Buggify` whether to take a legal
+but unusual path: `short-election-timeout`, `delay-apply` and `early-snapshot`.
+It is passed in through the config, because a global would be shared by parallel
+simulations. In real mode the answer is always no. In simulation each site on
+each node is off, or fires 2, 5 or 10 percent of the time during the chaos
+phase.
 
 ## 8. Clients, history, checkers
 
@@ -348,8 +340,8 @@ output. A retry does not create a new record. An operation still unanswered
 when the run ends is recorded as returning at infinity with unknown output,
 which tells Porcupine it may or may not have happened.
 
-Closed-loop clients bound concurrency at the number of clients (default 5),
-which keeps the linearizability search fast.
+Each client has one operation open at a time. This bounds concurrency at the
+number of clients (3 to 5), which keeps the linearizability search fast.
 
 ### 8.3 Checkers
 
@@ -360,28 +352,34 @@ lower term and vote again, because the first vote was never sent.
 
 | Check | Paper property | How |
 |---|---|---|
-| At most one leader per term | Election Safety | `term -> leader` map |
-| A node votes for at most one candidate per term | (Figure 2, RequestVote) | `(node, term) -> candidate` from sent messages, kept across restarts; sending `RequestVote` counts as a vote for itself |
-| Terms and commit index never decrease | | per-node last seen, within one boot |
-| Same `(index, term)` means same entry and same prefix | Log Matching | `(index, term) -> chained hash` |
-| A committed entry is in every later leader's log | Leader Completeness | `index -> entry hash` once committed |
-| No two nodes apply different entries at an index | State Machine Safety | `index -> entry hash` once applied |
-| Same KV state hash at the same applied index | | `index -> state hash`; the hash covers the dedup table |
+| `one-leader-per-term` | Election Safety | `term -> leader` map |
+| `one-vote-per-term` | (Figure 2, RequestVote) | `(node, term) -> candidate` from sent messages, kept across restarts; standing for election counts as a vote for oneself |
+| `term-never-decreases` | | last term seen per node |
+| `log-matching` | Log Matching | `(index, term) -> fingerprint`, where a fingerprint covers the entry and all before it |
+| `leader-completeness` | Leader Completeness | a new leader's fingerprint at the last index committed in an earlier term |
+| `committed-never-changes` | | commit index never goes back within a boot; every node's fingerprint at its commit index agrees |
+| `state-machine-safety` | State Machine Safety | `index -> entry` once applied; nothing uncommitted is applied |
+| `same-state` | | `index -> hash of the store`, sessions included |
 
 At the end of a run: Porcupine over the history, partitioned per key, with a
 model of `absent | value` and operations get, put, delete, cas. Porcupine's
 wall-clock timeout is the one place real time touches a verdict; a timeout is
-reported as `unknown`, never as pass or fail, and history size is bounded so
-it should not happen.
+reported as `linearizability-undecided`, and history size is bounded so it
+should not happen. It has not happened so far.
 
-Liveness: after the calm phase starts, a leader exists within a fixed virtual
-time and every outstanding client operation completes within a fixed virtual
-time.
+Liveness: within 8 s of the start of the calm phase all nodes must agree on a
+leader and keep it (`stable-leader`), and every client operation must be answered
+within 8 s (`client-progress`).
+
+**The checkers had bugs too.** Twice a correct run was reported as a failure:
+in 72 of 10,000 seeds, because a snapshot and the entries after it were looked
+at in the wrong order, and in seed 6072, because a commit was followed by a
+snapshot and a crash before the checker noticed it. Both are unit tests now.
 
 ### 8.4 Determinism test
 
-Every seed is run twice in the same process and the SHA-256 of the full trace
-must match. A second test parses the deterministic packages and fails on `go`
+A test runs 1,000 seeds twice in the same process and compares the SHA-256 of
+the full traces. A second test parses the deterministic packages and fails on `go`
 and `select` statements, on imports of `time`, `sync`, `os` and `net`, and on
 package-level `math/rand/v2` functions.
 
@@ -392,13 +390,13 @@ package-level `math/rand/v2` functions.
 
 | # | Bug | Lives in | Caught by | Needs |
 |---|---|---|---|---|
-| 1 | Vote sent before the term and vote are durable | driver | one-vote-per-term | crash + restart |
+| 1 | Vote sent before the term and vote are durable | driver | one-vote-per-term | crash during a sync |
 | 2 | Commit an old-term entry by counting replicas | raft | Leader Completeness | Figure 8: leader crashes and small `AppendEntries` |
 | 3 | Skip the `prevLogTerm` check | raft | Log Matching | divergent logs |
 | 4 | Apply entries before they are committed | raft/driver | State Machine Safety | leader change with uncommitted tail |
-| 5 | Dedup table left out of the snapshot | kv | state hash at applied index; Porcupine | snapshot + restart + client retry |
+| 5 | Dedup table left out of the snapshot | kv | same-state | snapshot + restart |
 | 6 | Leader answers reads locally | raft/driver | Porcupine | partitioned leader reachable by a client |
-| 7 | Don't truncate a conflicting follower log | raft | Log Matching | divergent logs |
+| 7 | Don't truncate a conflicting follower log | raft | several checks; the test requires Leader Completeness | divergent logs |
 | 8 | Clear `votedFor` on entering follower state in the same term | raft | one-vote-per-term | two candidates and a delayed `RequestVote` |
 
 Bug 8 as worded in the build prompt ("reset `votedFor` incorrectly on term
@@ -418,56 +416,66 @@ given moment.
 within 1,000 seeds of the ordinary plan generator, at default settings. Tuning
 the generator for every seed is allowed. A scenario or configuration written
 for one bug is not. If a bug needs more seeds, the real number is reported and
-discussed, not hidden.
-
-Each bug gets a test that sweeps seeds with the flag on, asserts at least one
-failure within a fixed budget, and records the measured seeds-to-first-failure.
+discussed, not hidden. The measured numbers are in
+[BENCHMARKS.md](BENCHMARKS.md). Bug 2 is the rarest, with 2 of the first 1,000
+seeds.
 
 ## 10. Replay and shrinking
 
 `quorum sim --seed N --trace` prints one line per event: virtual time, node,
-event, and what changed (`role`, `term`, `votedFor`, `commit`, `last`).
+event, and what changed (role, term, vote, leader, last index, commit).
+`--steps N` stops after N events.
 
-The shrinker works on the plan: first delta-debugging over chunks of plan
-items, then one item at a time, keeping any removal after which the same check
-still fails. It reports item and event counts before and after.
+`quorum shrink` first tries to turn off torn writes and buggify. For
+linearizability, which is judged only at the end, it also looks for the earliest
+end of the run that still fails. Then it removes chunks of faults and
+operations, large ones first, and finally single items, as long as the same
+check still fails. `--out` saves the result, and `quorum sim --replay` runs it.
 
 ## 11. Real mode
 
 One goroutine per process owns the driver and reads inputs from a channel:
 ticks from a ticker, messages from the transport's receive goroutines, client
-requests from HTTP handlers. Storage is the same WAL over `os.File` with real
-`fsync`; snapshots are written to a temp file, synced, then renamed.
+requests from HTTP handlers. It takes everything that is waiting as one batch.
 
-HTTP API: `GET /kv/{key}`, `PUT /kv/{key}`, `DELETE /kv/{key}`,
-`POST /cas/{key}`, with client ID and seq as headers. A non-leader answers
-with an error and a leader hint.
+Nodes talk over gRPC, with one stream per peer and direction **(call)**. Raft
+does not need a reply to belong to a request, and tolerates loss, so a full
+queue drops messages instead of blocking the loop.
 
-Docker Compose runs five nodes behind Toxiproxy. The chaos test drives load
-over HTTP while toggling toxics, records a history, and checks it with the
-same Porcupine model.
+HTTP API: `GET`, `PUT` and `DELETE` on `/kv/{key}`, `POST /cas/{key}`,
+`/status` and `/healthz`, with client ID and sequence number as headers. A node
+that does not lead answers 421 and names the leader. 503 and 504 mean that the
+outcome is unknown.
 
-## 12. Open questions
+`docker-compose.yml` runs five nodes. `docker-compose.chaos.yml` adds Toxiproxy
+with one proxy per directed link. The chaos test disturbs links and containers
+under load, records a history, and checks it with the same Porcupine model. It
+was tested with planted bugs too. The first version did not catch `local-reads`;
+note 03 tells what was missing.
 
-1. **Real-mode transport: gRPC or length-prefixed frames over TCP?** Not
-   needed until milestone 6 and reversible, since Raft messages are plain
-   structs. Recommendation: gRPC, because the WAL already demonstrates
-   hand-rolled framing and checksums, and gRPC is what backend interviewers
-   expect to see used. Decide at milestone 6.
-2. **Confirm the module path** `github.com/gauriiiiiiiiiiii/quorum`. Used since
-   milestone 1; changing it is a search and replace.
+## 12. Known limitations
 
-## 13. Known limitations (to carry into the README)
+- **Honest disks.** Data that was synced is assumed to stay intact. Damage in
+  the middle of the log is detected by its checksum, but looks the same as a
+  write cut short by a crash, so everything after it is dropped. A damaged
+  snapshot stops the node from starting.
+- **Fixed members.** A node that lost its disk cannot come back.
+- **No TLS and no login.** Run it only on a private network.
+- **No PreVote.** A node that returns from a partition can force one needless
+  election.
+- **Everything in memory.** The store must fit into memory, and a snapshot
+  writes all of it while the node waits. Messages are limited to 512 MiB, and so
+  is the snapshot.
+- **Sessions are never removed.** Each client ID that ever wrote costs a little
+  memory for ever.
+- **One sync at a time.** A write takes a sync on the leader and then one on a
+  follower.
+- **The simulator tests a model** of the network and disk, not the kernel, gRPC
+  or HTTP. The Docker chaos test covers those, in far fewer situations.
+- **All simulated clocks run at the same speed.** Safety does not depend on
+  clocks, but election timing with uneven clocks is untested.
 
-- Honest-disk assumption: no lost or corrupted fsynced data, no lying fsync.
-- Fixed membership.
-- No PreVote: a node returning from a partition disrupts the current leader
-  once.
-- One fsync per `Ready`, no batching or pipelining; throughput is modest.
-- The simulator tests the model of the network and disk, not the kernel.
-  Real-mode chaos testing covers a much smaller space.
-
-## 14. Decision log
+## 13. Decision log
 
 Append one line per decision as milestones land: date, decision, why,
 alternative rejected.
@@ -480,9 +488,22 @@ alternative rejected.
 | 2026-12-15 | Driver blocks the node during fsync | Matches a simple real loop; no `Advance` | etcd-style async Ready |
 | 2026-12-15 | No-op entry on election | Needed for ReadIndex and idle commit | None viable |
 | 2026-12-15 | Log base index from milestone 2 | Avoid index retrofit at snapshots | Add offset in milestone 5 |
-| 2026-12-15 | RNG streams derived by name | Adding a stream keeps old seeds stable | Sequential splitting |
+| 2026-12-15 | Plan streams derived by name | Adding a stream keeps old plans stable | Sequential splitting |
 | 2026-12-15 | Message types named after the paper's RPCs | Easier to follow next to Figure 2 | etcd-style short names |
 | 2026-12-15 | Check votes from sent messages, not `Status` | No false alarms once crashes exist | Read `votedFor` after each step |
 | 2026-12-15 | Cap entries per `AppendEntries` | Without it bug 2 cannot be observed | Send the whole tail |
 | 2026-12-15 | Crash target may be "current leader" | Plan is fixed before anyone leads | Fixed node IDs only |
 | 2026-12-15 | Planted bugs must be caught within 1,000 ordinary seeds | Makes "bounded" testable | A custom setup per bug |
+| 2026-12-15 | Random choices keyed by virtual time (`dice`) | Shrinking hardly worked with streams | One stream per link |
+| 2026-12-15 | Client operations have absolute start times | Removing one must not move the others | Pause after the previous one |
+| 2026-12-15 | Group commit: inputs that arrive during a sync form one batch | Many writes share one slow sync | One sync per input |
+| 2026-12-15 | Fast log back-up | One round trip per entry is too slow after an absence | Step back one entry at a time |
+| 2026-12-15 | Keep some entries after a snapshot | Slightly slow followers need no snapshot | Drop everything |
+| 2026-12-15 | Rewrite the log at every start | Removes torn records; data read is surely durable | Truncate the tail in place |
+| 2026-12-15 | `env.Disk` without errors; stop on write errors | Retrying `fsync` is unsafe | Return errors to the driver |
+| 2026-12-15 | Faults crash-on-sync and leader-churn | Bugs 1 and 2 were rarely reached | Scripts per bug |
+| 2026-12-15 | Leader steps down without a majority | Clients at a cut-off leader waited for their timeout | Rely on client timeouts |
+| 2026-12-15 | gRPC streams between nodes | Flow control and keepalive for free; well known | Own framing over TCP |
+| 2026-12-15 | Client logic shared by simulator and HTTP client | Retry rules are easy to get wrong, so test them in the simulator | Two clients |
+| 2026-12-15 | Toxiproxy with one proxy per direction | Links can fail one way only | One proxy per node |
+| 2026-12-15 | Chaos test has roaming clients and frozen leaders | Without them it missed the planted stale-read bug | Loyal clients only |

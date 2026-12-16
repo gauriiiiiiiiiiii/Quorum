@@ -1,14 +1,10 @@
-// Package check holds the correctness checks the simulator runs after every
-// step. A check sees only what a node sends and reports, never its internals.
 package check
 
 import (
-	"fmt"
-
 	"github.com/gauriiiiiiiiiiii/quorum/internal/raft"
 )
 
-// Names of the checks in this file. A violation's message starts with one.
+// Names of the checks in this file.
 const (
 	OneLeaderPerTerm   = "one-leader-per-term"
 	OneVotePerTerm     = "one-vote-per-term"
@@ -52,24 +48,25 @@ func (c *Election) OnSend(m raft.Message) error {
 func (c *Election) vote(voter raft.NodeID, term uint64, candidate raft.NodeID) error {
 	key := ballot{voter, term}
 	if prev, ok := c.votes[key]; ok && prev != candidate {
-		return fmt.Errorf("%s: n%d voted for both n%d and n%d in term %d",
-			OneVotePerTerm, voter, prev, candidate, term)
+		return violation(OneVotePerTerm, "n%d voted for both n%d and n%d in term %d", voter, prev, candidate, term)
 	}
 	c.votes[key] = candidate
 	return nil
 }
 
-// OnStatus checks a node's state after it handled an event.
+// OnStatus checks a node's state after it handled an event. Call it only when
+// all of that state is on disk: what a node had merely in memory may legally
+// be undone by a crash.
 func (c *Election) OnStatus(s raft.Status) error {
 	if prev := c.terms[s.ID]; s.Term < prev {
-		return fmt.Errorf("%s: n%d went from term %d to %d", TermNeverDecreases, s.ID, prev, s.Term)
+		return violation(TermNeverDecreases, "n%d went from term %d to %d", s.ID, prev, s.Term)
 	}
 	c.terms[s.ID] = s.Term
 	if s.Role != raft.Leader {
 		return nil
 	}
 	if prev, ok := c.leaders[s.Term]; ok && prev != s.ID {
-		return fmt.Errorf("%s: n%d and n%d both lead term %d", OneLeaderPerTerm, prev, s.ID, s.Term)
+		return violation(OneLeaderPerTerm, "n%d and n%d both lead term %d", prev, s.ID, s.Term)
 	}
 	c.leaders[s.Term] = s.ID
 	return nil

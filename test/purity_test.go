@@ -11,7 +11,9 @@ import (
 )
 
 // Packages whose behaviour must depend only on their inputs.
-var deterministicPackages = []string{"raft", "sim", "check", "bugs", "env"}
+var deterministicPackages = []string{
+	"raft", "kv", "wal", "codec", "driver", "sim", "workload", "check", "shrink", "bugs", "env",
+}
 
 var forbiddenImports = map[string]string{
 	"time":        "reads the real clock",
@@ -24,7 +26,7 @@ var forbiddenImports = map[string]string{
 }
 
 // Only these names from math/rand/v2 avoid its global source.
-var allowedRand = map[string]bool{"New": true, "NewPCG": true, "Rand": true}
+var allowedRand = map[string]bool{"New": true, "NewPCG": true, "PCG": true, "Rand": true}
 
 func TestDeterministicPackagesArePure(t *testing.T) {
 	for _, pkg := range deterministicPackages {

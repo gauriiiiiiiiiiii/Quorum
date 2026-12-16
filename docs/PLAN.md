@@ -1,12 +1,18 @@
 # Quorum: build plan
 
-Companion to [DESIGN.md](DESIGN.md). Six milestones, done in order. Each one
-ends with `go test ./...` and `go vet ./...` passing, a note in `docs/notes/`,
-an updated decision log, a commit, and a stop for review.
+Companion to [DESIGN.md](DESIGN.md).
 
-Status: **milestone 1 done, awaiting review.** It was planned in detail below.
-Milestones 2 to 6 are outlines; each gets its own detailed plan, shown for
-approval, before its code is written.
+Status: **all six milestones are done.** This is the plan as it was written
+before the work, kept as a record. Where the code went another way, DESIGN.md is
+right. Milestone 1 was planned in detail. The later ones were outlines, and were
+built in one go at the owner's request instead of stopping for review after
+each. The main differences from the plan:
+
+- `env.File` became `env.Disk` with four calls and no errors.
+- Random streams for choices during a run were replaced by `dice` (DESIGN 7.2).
+- Two more faults, crash-on-sync and leader-churn, to reach planted bugs 1 and 2.
+- Fast log back-up, a stretch goal, is included. The other stretch goals are not
+  built.
 
 ## Working agreement
 

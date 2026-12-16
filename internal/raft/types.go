@@ -34,15 +34,16 @@ func (r Role) String() string {
 	return fmt.Sprintf("Role(%d)", uint8(r))
 }
 
-// MsgType names the RPCs of the paper's Figure 2. Requests and replies are
-// separate one-way messages, because the network can lose either one.
+// MsgType names the RPCs of the paper's Figures 2 and 13. Requests and
+// replies are separate one-way messages, because the network can lose either.
 type MsgType uint8
 
 const (
-	RequestVote        MsgType = iota + 1 // RequestVote
-	RequestVoteReply                      // RequestVote reply
-	AppendEntries                         // AppendEntries; empty ones are heartbeats
-	AppendEntriesReply                    // AppendEntries reply
+	RequestVote MsgType = iota + 1
+	RequestVoteReply
+	AppendEntries // with no entries it is a heartbeat
+	AppendEntriesReply
+	InstallSnapshot // answered with an AppendEntriesReply
 )
 
 func (t MsgType) String() string {
@@ -55,8 +56,25 @@ func (t MsgType) String() string {
 		return "AppendEntries"
 	case AppendEntriesReply:
 		return "AppendEntriesReply"
+	case InstallSnapshot:
+		return "InstallSnapshot"
 	}
 	return fmt.Sprintf("MsgType(%d)", uint8(t))
+}
+
+// Entry is one slot of the replicated log. Empty Data marks the no-op a new
+// leader writes.
+type Entry struct {
+	Index uint64
+	Term  uint64
+	Data  []byte
+}
+
+// Snapshot replaces all log entries up to and including Index.
+type Snapshot struct {
+	Index uint64
+	Term  uint64 // term of the entry at Index
+	Data  []byte // state machine contents
 }
 
 // Message is one Raft message. It is flat: each type uses only some fields.
@@ -66,11 +84,26 @@ type Message struct {
 	To   NodeID
 	Term uint64 // sender's current term
 
-	LastLogIndex uint64 // RequestVote: candidate's last log position
+	// RequestVote: the candidate's last log position.
+	LastLogIndex uint64
 	LastLogTerm  uint64
+	// RequestVoteReply.
+	Granted bool
 
-	Granted bool // RequestVoteReply
-	Success bool // AppendEntriesReply
+	// AppendEntries. The reply echoes PrevLogIndex and ReadRound.
+	PrevLogIndex uint64
+	PrevLogTerm  uint64
+	Entries      []Entry
+	LeaderCommit uint64
+	ReadRound    uint64 // see Node.ReadIndex
+
+	// AppendEntriesReply.
+	Success       bool
+	MatchIndex    uint64 // on success: the follower's log matches up to here
+	ConflictIndex uint64 // on failure: where the leader should resume
+
+	// InstallSnapshot.
+	Snapshot *Snapshot
 }
 
 // HardState is the state Figure 2 requires on stable storage, log aside.
@@ -79,21 +112,63 @@ type HardState struct {
 	VotedFor NodeID
 }
 
-// Ready is everything the caller must do after one input.
-type Ready struct {
-	// HardState is non-nil if it changed. It must be durable before any of
-	// Messages is sent.
-	HardState *HardState
-	Messages  []Message
+// State is everything a node keeps on disk. Zero for a brand-new node.
+type State struct {
+	HardState HardState
+	Snapshot  Snapshot // zero Index means none
+
+	// The log holds the entries after LogBase. LogBase can be lower than
+	// Snapshot.Index, because some older entries are kept for slow followers.
+	LogBase     uint64
+	LogBaseTerm uint64
+	Entries     []Entry
 }
 
-// Status is a read-only view for checkers and traces.
+// ReadState says that a read is safe once the state machine has applied Index.
+type ReadState struct {
+	ID    uint64 // as passed to ReadIndex
+	Index uint64
+}
+
+// Ready is everything the caller must do after an input, in this order:
+// save, sync, send, install, apply.
+type Ready struct {
+	// HardState, Entries and Snapshot must be durable before any message is
+	// sent or entry applied. HardState and Snapshot are nil if unchanged. An
+	// entry whose index is already in the log replaces it and all later ones.
+	HardState *HardState
+	Entries   []Entry
+	Snapshot  *Snapshot // also to be loaded into the state machine
+
+	Messages   []Message
+	Committed  []Entry // to apply, in order
+	ReadStates []ReadState
+}
+
+// Merge adds the output of a later input, so that several inputs can share one
+// disk sync.
+func (r *Ready) Merge(next Ready) {
+	if next.HardState != nil {
+		r.HardState = next.HardState
+	}
+	if next.Snapshot != nil {
+		r.Snapshot = next.Snapshot
+	}
+	r.Entries = append(r.Entries, next.Entries...)
+	r.Messages = append(r.Messages, next.Messages...)
+	r.Committed = append(r.Committed, next.Committed...)
+	r.ReadStates = append(r.ReadStates, next.ReadStates...)
+}
+
+// Status is a read-only view for checkers, traces and operators.
 type Status struct {
-	ID       NodeID
-	Role     Role
-	Term     uint64
-	VotedFor NodeID
-	Leader   NodeID // last known leader of Term, or None
+	ID        NodeID
+	Role      Role
+	Term      uint64
+	VotedFor  NodeID
+	Leader    NodeID // last known leader of Term, or None
+	LastIndex uint64
+	Commit    uint64
 }
 
 // Config is fixed for the lifetime of a Node.
@@ -107,11 +182,10 @@ type Config struct {
 	// HeartbeatTicks must be well below ElectionTicks.
 	HeartbeatTicks int
 
-	Rand env.Rand
-	Bugs bugs.Flags
-}
+	// MaxEntries caps the entries in one AppendEntries. 0 means 1024.
+	MaxEntries int
 
-// Restored is the durable state a node starts from. Zero for a new node.
-type Restored struct {
-	HardState HardState
+	Rand    env.Rand
+	Buggify env.Buggify // nil outside the simulator
+	Bugs    bugs.Flags
 }

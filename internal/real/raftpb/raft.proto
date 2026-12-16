@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+package quorum.raft.v1;
+
+option go_package = "github.com/gauriiiiiiiiiiii/quorum/internal/real/raftpb";
+
+// Raft carries consensus messages between nodes. Raft expects messages to be
+// lost sometimes and answers with messages of its own, so one stream per
+// direction is enough and nothing is acknowledged here.
+service Raft {
+  rpc Deliver(stream Message) returns (Closed);
+}
+
+message Closed {}
+
+// Message mirrors raft.Message.
+message Message {
+  uint32 type = 1;
+  uint64 from = 2;
+  uint64 to = 3;
+  uint64 term = 4;
+
+  uint64 last_log_index = 5;
+  uint64 last_log_term = 6;
+  bool granted = 7;
+
+  uint64 prev_log_index = 8;
+  uint64 prev_log_term = 9;
+  repeated Entry entries = 10;
+  uint64 leader_commit = 11;
+  uint64 read_round = 12;
+
+  bool success = 13;
+  uint64 match_index = 14;
+  uint64 conflict_index = 15;
+
+  Snapshot snapshot = 16;
+}
+
+message Entry {
+  uint64 index = 1;
+  uint64 term = 2;
+  bytes data = 3;
+}
+
+message Snapshot {
+  uint64 index = 1;
+  uint64 term = 2;
+  bytes data = 3;
+}

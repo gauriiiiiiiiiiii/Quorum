@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.25.x"
+      - name: Format
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: Vet
+        run: go vet ./... && go vet -tags chaos ./...
+      - name: Tests, 1,000 seeds and the eight planted bugs
+        run: go test ./...
+      - name: Race detector
+        run: go test -race -short ./...
+      - name: Sweep
+        run: go run ./cmd/quorum sweep --seeds 2000
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start five nodes
+        run: docker compose up --build --detach --wait
+      - name: Logs
+        if: failure()
+        run: docker compose logs
