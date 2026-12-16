@@ -30,8 +30,8 @@ that one node stands first and wins before the others wake up. Randomness here
 affects only *how soon* a leader appears, never *whether it is safe*.
 
 **The election restriction (5.4.1).** A node refuses to vote for a candidate
-whose log is behind its own. All logs are empty for now, so this rule starts
-to matter in milestone 2.
+whose log is behind its own. This keeps committed entries alive across leader
+changes; note 02 explains how.
 
 **Deterministic simulation.** A normal program's behaviour depends on the
 clock, the network and the thread scheduler. Here the simulator supplies all
@@ -59,8 +59,8 @@ Nobody waits for real time, so 20 simulated seconds take a few milliseconds.
 |---|---|---|
 | Node is a pure state machine that returns a `Ready` | The caller controls every interleaving, so runs repeat exactly | A goroutine per node: the Go scheduler would pick the order |
 | Faults are planned before the run | A plan is data, so the shrinker can delete parts of it | Deciding faults during the run: nothing to delete |
-| One random stream per component, derived by name | An extra draw in one place does not disturb the rest | One shared generator: any change reshuffles everything |
-| Each message always uses two random draws (delay and loss) | Removing a drop fault does not shift later delays | Draw for loss only when a drop fault is active |
+| One random source per component, derived by name | An extra draw in one place does not disturb the rest | One shared generator: any change reshuffles everything |
+| Random choices during a run depend on the seed, the component and the virtual time (`dice`) | Removing one message does not change the luck of later ones, which the shrinker needs | An ordinary stream per component: one draw less shifts all later draws |
 | Votes are checked by messages sent, not by the `votedFor` field | A vote lost in a crash before being sent never counted | Reading the field: false alarms once crashes exist |
 | Election timer resets only on granting a vote or hearing the leader | A candidate that cannot win must not hold others back | Reset on any message |
 | A deposed leader waits a full timeout | It should not stand again at once | Keep the old timer value |
@@ -68,19 +68,21 @@ Nobody waits for real time, so 20 simulated seconds take a few milliseconds.
 ## What the simulator caught
 
 The planted bug `reset-vote-same-term` clears `votedFor` whenever a node enters
-follower state, even if the term is the same. The end of the trace for seed 9
-(`quorum sim --seed 9 --bug reset-vote-same-term --trace`), shortened:
+follower state, even if the term is the same. The end of a shrunk trace
+(`quorum shrink --seed 8 --bug reset-vote-same-term --trace`), only node n2:
 
 ```
-5.088599s  n1  recv AppendEntries from n4, term 5   vote n4->none, leader none->n4
-5.089149s  n1  recv RequestVote from n3, term 5     vote none->n3
-one-vote-per-term: n1 voted for both n4 and n3 in term 5
+6.438930s  n2  RequestVote from n3, term 21      | term 20->21, vote none->n3
+6.485521s  n2  AppendEntries from n3, term 21    | vote n3->none, leader none->n3
+6.714558s  n2  RequestVote from n1, term 21      | vote none->n1
+one-vote-per-term: n2 voted for both n3 and n1 in term 21
 ```
 
-n1 voted for n4 and n4 won. Its heartbeat made n1 forget that vote. A delayed
-vote request from n3, for the same term, then got a second vote.
+n2 voted for n3, and n3 won. Its first message made n2 forget that vote. A
+delayed vote request from n1, for the same term, then got a second vote.
 
-The checks were also tested by breaking the code on purpose. Allowing a win
+At the end of milestone 1 the checks were also tested by breaking the code in
+other ways. Allowing a win
 without a majority triggered `one-leader-per-term` on seed 1. Removing the
 random part of the timeout triggered `stable-leader`, first on seed 94.
 
@@ -93,7 +95,7 @@ votes once per term, so that node cannot have voted for both.
 **2. Can two nodes believe they are leader at the same moment?**
 Yes, in different terms. A leader cut off by a partition does not know it was
 replaced. It is harmless for writes because it cannot reach a majority. It is a
-problem for reads, which is why milestone 3 adds ReadIndex.
+problem for reads, which is why reads go through ReadIndex (note 03).
 
 **3. Why must `votedFor` survive a restart?**
 Otherwise a node could vote, crash, forget, and vote again in the same term.
