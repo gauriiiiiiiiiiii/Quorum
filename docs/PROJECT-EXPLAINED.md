@@ -276,7 +276,7 @@ operations, and the trace has 2,520 lines. Nobody wants to read that.
 The shrinker removes half of the plan and runs it again. Does it still fail? Then
 that half was not important. It continues like this until nothing more can be
 removed. For seed 81, **8 of 134** items are left, and the trace has 265 lines.
-The [README](../README.md#a-real-bug-step-by-step) walks through the result.
+[This example](examples/stale-read.md) walks through the result.
 
 ## 11. The real server
 
