@@ -1,0 +1,22 @@
+[
+  {"name": "1-to-2", "listen": "0.0.0.0:7012", "upstream": "node2:7000", "enabled": true},
+  {"name": "1-to-3", "listen": "0.0.0.0:7013", "upstream": "node3:7000", "enabled": true},
+  {"name": "1-to-4", "listen": "0.0.0.0:7014", "upstream": "node4:7000", "enabled": true},
+  {"name": "1-to-5", "listen": "0.0.0.0:7015", "upstream": "node5:7000", "enabled": true},
+  {"name": "2-to-1", "listen": "0.0.0.0:7021", "upstream": "node1:7000", "enabled": true},
+  {"name": "2-to-3", "listen": "0.0.0.0:7023", "upstream": "node3:7000", "enabled": true},
+  {"name": "2-to-4", "listen": "0.0.0.0:7024", "upstream": "node4:7000", "enabled": true},
+  {"name": "2-to-5", "listen": "0.0.0.0:7025", "upstream": "node5:7000", "enabled": true},
+  {"name": "3-to-1", "listen": "0.0.0.0:7031", "upstream": "node1:7000", "enabled": true},
+  {"name": "3-to-2", "listen": "0.0.0.0:7032", "upstream": "node2:7000", "enabled": true},
+  {"name": "3-to-4", "listen": "0.0.0.0:7034", "upstream": "node4:7000", "enabled": true},
+  {"name": "3-to-5", "listen": "0.0.0.0:7035", "upstream": "node5:7000", "enabled": true},
+  {"name": "4-to-1", "listen": "0.0.0.0:7041", "upstream": "node1:7000", "enabled": true},
+  {"name": "4-to-2", "listen": "0.0.0.0:7042", "upstream": "node2:7000", "enabled": true},
+  {"name": "4-to-3", "listen": "0.0.0.0:7043", "upstream": "node3:7000", "enabled": true},
+  {"name": "4-to-5", "listen": "0.0.0.0:7045", "upstream": "node5:7000", "enabled": true},
+  {"name": "5-to-1", "listen": "0.0.0.0:7051", "upstream": "node1:7000", "enabled": true},
+  {"name": "5-to-2", "listen": "0.0.0.0:7052", "upstream": "node2:7000", "enabled": true},
+  {"name": "5-to-3", "listen": "0.0.0.0:7053", "upstream": "node3:7000", "enabled": true},
+  {"name": "5-to-4", "listen": "0.0.0.0:7054", "upstream": "node4:7000", "enabled": true}
+]

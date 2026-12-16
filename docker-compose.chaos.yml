@@ -1,0 +1,58 @@
+# Puts Toxiproxy between the nodes, so that links can be slowed down or cut.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.chaos.yml up --build --detach --wait
+#
+# Every direction of every link has its own proxy. Messages from node 1 to
+# node 2 go through port 7012, from node 2 to node 1 through port 7021.
+# test/chaos_test.go drives this setup.
+services:
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    command: ["-host=0.0.0.0", "-config=/toxiproxy.json"]
+    ports: ["127.0.0.1:18474:8474"]
+    volumes: ["./deploy/toxiproxy.json:/toxiproxy.json:ro"]
+  node1:
+    depends_on: [toxiproxy]
+    command:
+      - node
+      - --id=1
+      - --data=/data
+      - --snapshot-every=200
+      - --keep-entries=20
+      - --peers=1=node1:7000,2=toxiproxy:7012,3=toxiproxy:7013,4=toxiproxy:7014,5=toxiproxy:7015
+  node2:
+    depends_on: [toxiproxy]
+    command:
+      - node
+      - --id=2
+      - --data=/data
+      - --snapshot-every=200
+      - --keep-entries=20
+      - --peers=1=toxiproxy:7021,2=node2:7000,3=toxiproxy:7023,4=toxiproxy:7024,5=toxiproxy:7025
+  node3:
+    depends_on: [toxiproxy]
+    command:
+      - node
+      - --id=3
+      - --data=/data
+      - --snapshot-every=200
+      - --keep-entries=20
+      - --peers=1=toxiproxy:7031,2=toxiproxy:7032,3=node3:7000,4=toxiproxy:7034,5=toxiproxy:7035
+  node4:
+    depends_on: [toxiproxy]
+    command:
+      - node
+      - --id=4
+      - --data=/data
+      - --snapshot-every=200
+      - --keep-entries=20
+      - --peers=1=toxiproxy:7041,2=toxiproxy:7042,3=toxiproxy:7043,4=node4:7000,5=toxiproxy:7045
+  node5:
+    depends_on: [toxiproxy]
+    command:
+      - node
+      - --id=5
+      - --data=/data
+      - --snapshot-every=200
+      - --keep-entries=20
+      - --peers=1=toxiproxy:7051,2=toxiproxy:7052,3=toxiproxy:7053,4=toxiproxy:7054,5=node5:7000

@@ -1,0 +1,58 @@
+# Five nodes that talk to each other directly.
+#
+#   docker compose up --build --detach --wait
+#   curl localhost:18001/status
+#
+# There is no TLS and no login, so the ports are open to this machine only.
+name: quorum
+
+x-node: &node
+  image: quorum:local
+  build: .
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  healthcheck:
+    test: ["CMD", "/quorum", "health", "--addr", "localhost:8000"]
+    interval: 5s
+    timeout: 3s
+    retries: 3
+    start_period: 20s
+    start_interval: 500ms
+
+x-peers: &peers "--peers=1=node1:7000,2=node2:7000,3=node3:7000,4=node4:7000,5=node5:7000"
+
+services:
+  node1:
+    <<: *node
+    command: ["node", "--id=1", "--data=/data", *peers]
+    ports: ["127.0.0.1:18001:8000"]
+    volumes: ["data1:/data"]
+  node2:
+    <<: *node
+    command: ["node", "--id=2", "--data=/data", *peers]
+    ports: ["127.0.0.1:18002:8000"]
+    volumes: ["data2:/data"]
+  node3:
+    <<: *node
+    command: ["node", "--id=3", "--data=/data", *peers]
+    ports: ["127.0.0.1:18003:8000"]
+    volumes: ["data3:/data"]
+  node4:
+    <<: *node
+    command: ["node", "--id=4", "--data=/data", *peers]
+    ports: ["127.0.0.1:18004:8000"]
+    volumes: ["data4:/data"]
+  node5:
+    <<: *node
+    command: ["node", "--id=5", "--data=/data", *peers]
+    ports: ["127.0.0.1:18005:8000"]
+    volumes: ["data5:/data"]
+
+volumes:
+  data1:
+  data2:
+  data3:
+  data4:
+  data5:
