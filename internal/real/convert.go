@@ -12,6 +12,7 @@ func toWire(m raft.Message) *raftpb.Message {
 		PrevLogIndex: m.PrevLogIndex, PrevLogTerm: m.PrevLogTerm,
 		LeaderCommit: m.LeaderCommit, ReadRound: m.ReadRound,
 		Success: m.Success, MatchIndex: m.MatchIndex, ConflictIndex: m.ConflictIndex,
+		Offset: m.Offset, Done: m.Done, SnapshotIndex: m.SnapshotIndex,
 	}
 	for _, e := range m.Entries {
 		w.Entries = append(w.Entries, &raftpb.Entry{Index: e.Index, Term: e.Term, Data: e.Data})
@@ -29,6 +30,7 @@ func fromWire(w *raftpb.Message) raft.Message {
 		PrevLogIndex: w.PrevLogIndex, PrevLogTerm: w.PrevLogTerm,
 		LeaderCommit: w.LeaderCommit, ReadRound: w.ReadRound,
 		Success: w.Success, MatchIndex: w.MatchIndex, ConflictIndex: w.ConflictIndex,
+		Offset: w.Offset, Done: w.Done, SnapshotIndex: w.SnapshotIndex,
 	}
 	for _, e := range w.Entries {
 		entry := raft.Entry{Index: e.Index, Term: e.Term}

@@ -13,11 +13,14 @@ import (
 	"github.com/gauriiiiiiiiiiii/quorum/internal/raft"
 )
 
-// Checks made here. Both are about liveness: once faults stop, things must
+// Checks made here. All are about liveness: once faults stop, things must
 // work again within settleWithin.
 const (
 	// StableLeader: all nodes agree on a leader and keep it until the end.
 	StableLeader = "stable-leader"
+	// CatchUp: no node stays behind. The end of the run leaves it a little more
+	// time for entries committed just before settleWithin was over.
+	CatchUp = "catch-up"
 	// ClientProgress: every request is answered.
 	ClientProgress = "client-progress"
 )
@@ -64,6 +67,9 @@ type simulation struct {
 	// The leader all nodes agree on, or None, and since when.
 	agreed      raft.NodeID
 	agreedSince Time
+
+	// The highest commit index once settleWithin is over.
+	settledCommit uint64
 }
 
 // RunSeed generates the plan for a seed and runs it. nodes is 3, 5, or 0 to
@@ -82,12 +88,16 @@ func Run(seed uint64, plan Plan, opts Options) Result {
 		if e.at > plan.End {
 			s.now = plan.End
 			s.report(s.checkStableLeader())
+			s.report(s.checkCatchUp())
 			s.report(s.checkClients())
 			break
 		}
 		s.now = e.at
 		events++
 		s.handle(e)
+		if s.settledCommit == 0 && s.now >= plan.CalmAt+settleWithin {
+			s.settledCommit = s.highestCommit()
+		}
 		cut = events == opts.Steps
 	}
 	return Result{
@@ -285,6 +295,25 @@ func (s *simulation) checkStableLeader() error {
 	if s.agreedSince > s.plan.CalmAt+settleWithin {
 		return &check.Violation{Check: StableLeader, Detail: fmt.Sprintf(
 			"n%d was agreed on only at %v, faults stopped at %v", s.agreed, s.agreedSince, s.plan.CalmAt)}
+	}
+	return nil
+}
+
+func (s *simulation) highestCommit() uint64 {
+	var highest uint64
+	for _, h := range s.hosts {
+		highest = max(highest, h.status().Commit)
+	}
+	return highest
+}
+
+func (s *simulation) checkCatchUp() error {
+	for _, h := range s.hosts {
+		if commit := h.status().Commit; commit < s.settledCommit {
+			return &check.Violation{Check: CatchUp, Detail: fmt.Sprintf(
+				"n%d knows only %d committed entries at the end, others had %d at %v",
+				h.id, commit, s.settledCommit, s.plan.CalmAt+settleWithin)}
+		}
 	}
 	return nil
 }

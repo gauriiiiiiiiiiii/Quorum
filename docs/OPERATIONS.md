@@ -6,7 +6,11 @@
   machines you trust.
 - Use 3 or 5 nodes on separate machines. An even number adds cost but no safety.
 - The list of members is fixed. All nodes must get the same `--peers`.
-- All data is kept in memory. A snapshot must stay below 512 MiB.
+- All data is kept in memory. Keep it below about 50 MB with the default
+  settings. While a node saves a snapshot of everything it does nothing else, and
+  if that takes longer than an election timeout (300 ms), the leader changes.
+  With a larger `--tick` there is room for more. Measured times are in
+  [BENCHMARKS.md](BENCHMARKS.md#snapshots).
 
 ## Docker, on one machine
 
@@ -49,7 +53,9 @@ RestartSec=1
 WantedBy=multi-user.target
 ```
 
-This unit is an example. It has not been tested, unlike the Docker setup.
+This unit was tested with three Debian 12 containers that run systemd, each with
+its own address: start, `kill -9`, stop, and a restart of all three. It has not
+been tested on separate physical machines.
 
 ## Settings
 
@@ -81,7 +87,8 @@ often), or one node's `commit` stays behind the others.
 
 - Keys and values are UTF-8, up to 1 KiB and 1 MiB. Other input gets **400** or
   **413**, and so does a CAS body with a missing `value` or an unknown field.
-  Escape special characters in a key: `a/b` is `/kv/a%2Fb`.
+  Escape special characters in a key: `a/b` is `/kv/a%2Fb`, and the key `..` is
+  `/kv/%2E%2E`.
 - Send requests to any node. A node that does not lead answers **421** with
   `"leader": N`. Ask that node instead.
 - **503** and **504** mean that nobody knows whether the write happened. To
@@ -94,8 +101,8 @@ often), or one node's `commit` stays behind the others.
 
 ## Restarts and upgrades
 
-Stop and start one node at a time. Wait until `/healthz` is 200 and its `commit`
-has caught up before you go on. A node may be stopped in any way, `kill -9`
+Stop and start one node at a time. Wait until `/healthz` is 200 and
+`commit` in `/status` has caught up with the leader before you go on. A node may be stopped in any way, `kill -9`
 included: whatever it has promised is on its disk.
 
 ## When a disk is lost or damaged

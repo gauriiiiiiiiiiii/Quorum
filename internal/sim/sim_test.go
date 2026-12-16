@@ -87,6 +87,21 @@ func TestUnansweredClientIsReported(t *testing.T) {
 	}
 }
 
+// A node that is cut off until the end stays behind, and the run must say so.
+func TestNodeLeftBehindIsReported(t *testing.T) {
+	plan := testPlan(Fault{Kind: Partition, Side: []raft.NodeID{3}, Until: 20 * Second})
+	s := newSimulation(1, plan, Options{})
+	for s.now < plan.CalmAt+settleWithin {
+		e := s.queue.pop()
+		s.now = e.at
+		s.handle(e)
+	}
+	s.settledCommit = s.highestCommit()
+	if err := s.checkCatchUp(); check.Name(err) != CatchUp {
+		t.Errorf("got %v, want a %q violation", err, CatchUp)
+	}
+}
+
 func TestCrashedLeaderRecovers(t *testing.T) {
 	plan := testPlan(
 		Fault{Kind: Crash, From: 2 * Second, Until: 4 * Second},

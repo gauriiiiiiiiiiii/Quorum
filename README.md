@@ -5,7 +5,7 @@ tries to break it. Any failure can be replayed from one number.
 
 ```
 $ quorum sweep --seeds 100000
-100000 seeds, 0 failed, 1157205767 events, 2000000 simulated seconds in 236.83s
+100000 seeds, 0 failed, 1157734242 events, 2000000 simulated seconds in 198.40s
 ```
 
 **New here?** [docs/PROJECT-EXPLAINED.md](docs/PROJECT-EXPLAINED.md) explains the
@@ -20,7 +20,7 @@ repeats any run exactly.
 
 - **Raft from the paper**, without a Raft library: elections, replication,
   snapshots, linearizable reads, client sessions.
-- **Eight kinds of faults and eleven checks**, including linearizability with
+- **Eight kinds of faults and twelve checks**, including linearizability with
   [Porcupine](https://github.com/anishathalye/porcupine).
 - **Eight planted bugs**, all caught, to show that the checks can fail.
 - **A shrinker** that cuts a failing run down to the parts that matter. In
@@ -74,9 +74,9 @@ Apple M1 Pro, all nodes on **one machine and one disk**:
 | | |
 |---|---|
 | Simulator | 100,000 seeds, 1.16 billion events, 0 failed |
-| 3 nodes, 256 clients, half reads | 2,406 reads/s and 2,394 writes/s |
-| 3 nodes, 32 clients, only reads | 55,336 reads/s, p50 0.48 ms |
-| Failover, 3 nodes | median 647 ms, worst of 20: 1.01 s |
+| 3 nodes, 256 clients, half reads | 3,038 reads/s and 3,022 writes/s |
+| 3 nodes, 32 clients, only reads | 47,469 reads/s, p50 0.54 ms |
+| Failover, 3 nodes | median 609 ms, worst of 20: 1.38 s |
 
 ## Limitations
 

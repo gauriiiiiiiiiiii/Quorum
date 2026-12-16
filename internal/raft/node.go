@@ -7,7 +7,12 @@
 // do.
 package raft
 
-const defaultMaxEntries = 1024
+const (
+	defaultMaxEntries = 1024
+	// A chunk should take less time than an election timeout, also on a slow
+	// network, because it holds up the heartbeats behind it.
+	defaultSnapshotChunk = 256 << 10
+)
 
 // Node is one Raft server. It is not safe for concurrent use.
 type Node struct {
@@ -24,6 +29,9 @@ type Node struct {
 	leader NodeID
 	commit uint64 // highest index known to be committed
 	handed uint64 // highest index handed out in Ready.Committed
+
+	// incoming is the part of a snapshot received from the leader of this term.
+	incoming Snapshot
 
 	// Election state.
 	votes           map[NodeID]bool // who granted us a vote in this election
@@ -45,6 +53,9 @@ type Node struct {
 func New(cfg Config, st State) *Node {
 	if cfg.MaxEntries == 0 {
 		cfg.MaxEntries = defaultMaxEntries
+	}
+	if cfg.SnapshotChunk == 0 {
+		cfg.SnapshotChunk = defaultSnapshotChunk
 	}
 	n := &Node{
 		cfg:      cfg,
@@ -82,9 +93,7 @@ func (n *Node) tickLeader() {
 	}
 	n.heartbeatElapsed++
 	if n.heartbeatElapsed >= n.cfg.HeartbeatTicks {
-		for _, peer := range n.cfg.Peers {
-			n.progress[peer].snapshotWait = max(0, n.progress[peer].snapshotWait-1)
-		}
+		n.resendChunks()
 		n.broadcast()
 	}
 }
@@ -110,6 +119,8 @@ func (n *Node) Step(m Message) Ready {
 		n.handleAppendReply(m)
 	case InstallSnapshot:
 		n.handleInstallSnapshot(m)
+	case InstallSnapshotReply:
+		n.handleSnapshotReply(m)
 	}
 	return n.ready()
 }

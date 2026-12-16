@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gauriiiiiiiiiiii/quorum/internal/driver"
@@ -94,6 +95,15 @@ func (c *Client) attempt(ctx context.Context, addr string, req driver.Request) (
 	return reply, nil
 }
 
+// escapeKey makes a key safe in a path. A key of one or two dots needs extra
+// care, because it would mean a directory.
+func escapeKey(key string) string {
+	if key == "." || key == ".." {
+		return strings.ReplaceAll(key, ".", "%2E")
+	}
+	return url.PathEscape(key)
+}
+
 func newHTTPRequest(ctx context.Context, addr string, cmd kv.Command) (*http.Request, error) {
 	method, path, body := http.MethodGet, "/kv/", []byte(nil)
 	switch cmd.Op {
@@ -108,7 +118,7 @@ func newHTTPRequest(ctx context.Context, addr string, cmd kv.Command) (*http.Req
 			return nil, err
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://"+addr+path+url.PathEscape(cmd.Key), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+addr+path+escapeKey(cmd.Key), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}

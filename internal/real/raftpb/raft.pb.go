@@ -76,6 +76,9 @@ type Message struct {
 	MatchIndex    uint64                 `protobuf:"varint,14,opt,name=match_index,json=matchIndex,proto3" json:"match_index,omitempty"`
 	ConflictIndex uint64                 `protobuf:"varint,15,opt,name=conflict_index,json=conflictIndex,proto3" json:"conflict_index,omitempty"`
 	Snapshot      *Snapshot              `protobuf:"bytes,16,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
+	Offset        uint64                 `protobuf:"varint,17,opt,name=offset,proto3" json:"offset,omitempty"`
+	Done          bool                   `protobuf:"varint,18,opt,name=done,proto3" json:"done,omitempty"`
+	SnapshotIndex uint64                 `protobuf:"varint,19,opt,name=snapshot_index,json=snapshotIndex,proto3" json:"snapshot_index,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -222,6 +225,27 @@ func (x *Message) GetSnapshot() *Snapshot {
 	return nil
 }
 
+func (x *Message) GetOffset() uint64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *Message) GetDone() bool {
+	if x != nil {
+		return x.Done
+	}
+	return false
+}
+
+func (x *Message) GetSnapshotIndex() uint64 {
+	if x != nil {
+		return x.SnapshotIndex
+	}
+	return 0
+}
+
 type Entry struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Index         uint64                 `protobuf:"varint,1,opt,name=index,proto3" json:"index,omitempty"`
@@ -348,7 +372,7 @@ const file_raft_proto_rawDesc = "" +
 	"\n" +
 	"\n" +
 	"raft.proto\x12\x0equorum.raft.v1\"\b\n" +
-	"\x06Closed\"\x90\x04\n" +
+	"\x06Closed\"\xe3\x04\n" +
 	"\aMessage\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\rR\x04type\x12\x12\n" +
 	"\x04from\x18\x02 \x01(\x04R\x04from\x12\x0e\n" +
@@ -368,7 +392,10 @@ const file_raft_proto_rawDesc = "" +
 	"\vmatch_index\x18\x0e \x01(\x04R\n" +
 	"matchIndex\x12%\n" +
 	"\x0econflict_index\x18\x0f \x01(\x04R\rconflictIndex\x124\n" +
-	"\bsnapshot\x18\x10 \x01(\v2\x18.quorum.raft.v1.SnapshotR\bsnapshot\"E\n" +
+	"\bsnapshot\x18\x10 \x01(\v2\x18.quorum.raft.v1.SnapshotR\bsnapshot\x12\x16\n" +
+	"\x06offset\x18\x11 \x01(\x04R\x06offset\x12\x12\n" +
+	"\x04done\x18\x12 \x01(\bR\x04done\x12%\n" +
+	"\x0esnapshot_index\x18\x13 \x01(\x04R\rsnapshotIndex\"E\n" +
 	"\x05Entry\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\x04R\x05index\x12\x12\n" +
 	"\x04term\x18\x02 \x01(\x04R\x04term\x12\x12\n" +

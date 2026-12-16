@@ -81,6 +81,7 @@ func TestHTTPInterface(t *testing.T) {
 		{"POST", "/cas/b", `{"expect":null,"value":"new"}`, nil, 200, `{"ok":true}`},
 		{"PUT", "/kv/with%2Fslash", "", nil, 200, `{"ok":true}`},
 		{"GET", "/kv/with%2Fslash", "", nil, 200, `{"ok":true,"value":""}`},
+		{"PUT", "/kv/%2E%2E", "dots", nil, 200, `{"ok":true}`},
 		{"DELETE", "/kv/a", "", nil, 200, `{"ok":true}`},
 		{"DELETE", "/kv/a", "", nil, 200, `{"ok":false}`},
 		// A retry of the same numbered write returns the first result.
@@ -105,6 +106,17 @@ func TestHTTPInterface(t *testing.T) {
 		status, body := request(leader, tt.method, tt.path, tt.body, tt.headers...)
 		if status != tt.status || tt.want != "" && body != tt.want {
 			t.Errorf("%s %s: got %d %s, want %d %s", tt.method, tt.path, status, body, tt.status, tt.want)
+		}
+	}
+	// Keys that mean something else in a path must arrive unchanged.
+	client := newClient(2, c.HTTPAddrs)
+	for _, key := range []string{".", "..", "a/../b", "a//b", "?x=1#y", "%2F", "ключ", " "} {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		_, _, putErr := client.Do(ctx, kv.Command{Op: kv.Put, Key: key, Value: "v" + key})
+		_, res, getErr := client.Do(ctx, kv.Command{Op: kv.Get, Key: key})
+		cancel()
+		if putErr != nil || getErr != nil || res.Value != "v"+key {
+			t.Errorf("key %q: put %v, get %+v, %v", key, putErr, res, getErr)
 		}
 	}
 	status, body := request((leader+1)%3, "GET", "/kv/a", "")

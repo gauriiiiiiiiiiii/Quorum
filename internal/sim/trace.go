@@ -47,7 +47,8 @@ func (t *trace) mixMessage(m raft.Message) {
 	t.mix(uint64(m.Type), uint64(m.From), uint64(m.To), m.Term,
 		m.LastLogIndex, m.LastLogTerm, bit(m.Granted),
 		m.PrevLogIndex, m.PrevLogTerm, m.LeaderCommit, m.ReadRound,
-		bit(m.Success), m.MatchIndex, m.ConflictIndex, uint64(len(m.Entries)))
+		bit(m.Success), m.MatchIndex, m.ConflictIndex,
+		m.Offset, bit(m.Done), m.SnapshotIndex, uint64(len(m.Entries)))
 	for _, e := range m.Entries {
 		t.mix(e.Index, e.Term)
 		t.mixBytes(e.Data)
@@ -194,7 +195,13 @@ func describeMessage(m raft.Message) string {
 			s += fmt.Sprintf(", refused, resume at %d", m.ConflictIndex)
 		}
 	case raft.InstallSnapshot:
-		s += fmt.Sprintf(", up to %d/t%d", m.Snapshot.Index, m.Snapshot.Term)
+		s += fmt.Sprintf(", up to %d/t%d, bytes %d to %d", m.Snapshot.Index, m.Snapshot.Term,
+			m.Offset, m.Offset+uint64(len(m.Snapshot.Data)))
+		if m.Done {
+			s += ", the last"
+		}
+	case raft.InstallSnapshotReply:
+		s += fmt.Sprintf(", has %d bytes of the one up to %d", m.Offset, m.SnapshotIndex)
 	}
 	return s
 }

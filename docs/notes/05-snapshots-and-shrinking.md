@@ -13,8 +13,9 @@ term of the last entry it covers. The index and term are needed for the check
 on the next `AppendEntries`.
 
 **InstallSnapshot (Figure 13).** A follower may be so far behind that the
-leader no longer has the entries it needs. The leader then sends its snapshot,
-and the follower replaces its store with it.
+leader no longer has the entries it needs. The leader then sends its snapshot in
+chunks of 256 KiB, the next one after each answer. When the follower has all of
+them, it replaces its store.
 
 **Order of writes.** The snapshot file is replaced first, then the log file. If
 a crash comes between the two, the node finds a new snapshot and an old log,
@@ -27,6 +28,31 @@ have nothing to do with the bug. The shrinker removes half of them and runs
 again. If the same check still fails, the half was not needed. It goes on with
 quarters, and so on down to single items. This is a simple form of delta
 debugging (Zeller and Hildebrandt).
+
+## Two bugs that 100,000 seeds did not show
+
+Neither made any data wrong. In both, a follower stayed behind for ever.
+
+1. **A snapshot in one piece.** It went out as a single message, and the
+   heartbeats waited behind it. Over a link of 100 Mbit/s a snapshot of 10 MB
+   takes about a second, but a follower waits only 300 to 580 ms. It stood for
+   election, the leader stepped down, and the next leader started again. After a
+   minute the term had gone from 1 to 145. On localhost everything is fast, and
+   the simulator gives every message the same delay whatever its size, so
+   neither could show it. A test with a slowed-down connection did.
+2. **An answer mistaken for an old one.** A follower that refuses entries names
+   the start of its whole conflicting term. That can lie before an entry that the
+   leader knows to match. The leader took such answers for old messages and
+   ignored them, until another node became leader.
+
+While fixing the first, we broke the new code on purpose: a lost chunk was never
+sent again. All 1,000 seeds passed. The reason was a missing check: nobody asked whether
+every node catches up. With the check `catch-up`, that mistake failed 29 of 1,000
+seeds, and seed 18815 failed on the code *without* a planted mistake. That was
+the second bug.
+
+**The lesson:** a simulator finds only what its checks look for, in a world as
+rich as its model.
 
 ## Why shrinking worked badly at first
 
@@ -44,7 +70,8 @@ The first version hardly removed anything. Two reasons, both worth knowing:
 |---|---|---|
 | The whole store is encoded at once | Simple, and safe because nothing else runs meanwhile | Copy-on-write or incremental snapshots: needed for large stores |
 | A few entries are kept after a snapshot | A slightly slow follower does not need a whole snapshot | Drop everything |
-| After sending a snapshot the leader waits 10 heartbeats before it sends another | It once sent the same snapshot many times within milliseconds | Send again at every refusal |
+| One chunk at a time. Without an answer, the leader repeats it after 5 heartbeats | Simple, and a lost chunk costs only that chunk | Several at once: faster over long distances |
+| A follower drops its chunks when the term changes | Two leaders may encode the same store differently | Continue with the chunks of the next leader |
 | The shrinker demands that the *same* check fails | Otherwise it may wander to another bug | Any failure counts |
 | A shrunk run is saved as a file with its plan | It no longer follows from the seed alone | Print only the seed |
 

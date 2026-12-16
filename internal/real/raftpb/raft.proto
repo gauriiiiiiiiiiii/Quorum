@@ -35,6 +35,9 @@ message Message {
   uint64 conflict_index = 15;
 
   Snapshot snapshot = 16;
+  uint64 offset = 17;
+  bool done = 18;
+  uint64 snapshot_index = 19;
 }
 
 message Entry {

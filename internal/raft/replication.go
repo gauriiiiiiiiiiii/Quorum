@@ -12,17 +12,11 @@ type progress struct {
 	// moves next as it sends, so new entries go out without waiting for acks.
 	probing bool
 
-	// snapshotWait counts down heartbeats after a snapshot was sent. Meanwhile
-	// the follower's refusals only mean that it has not stored it yet.
-	snapshotWait int
+	outgoing *outgoingSnapshot // nil unless the follower needs one
 
 	ackedRound uint64 // latest read round this follower has answered
 	heard      bool   // it answered since the last heardFromMajority
 }
-
-// snapshotPatience is how many heartbeats a leader waits before it considers a
-// snapshot lost.
-const snapshotPatience = 10
 
 // appendAsLeader adds an entry of the current term to our own log.
 func (n *Node) appendAsLeader(data []byte) {
@@ -63,15 +57,17 @@ func (n *Node) sendAppend(peer NodeID) {
 	pr := n.progress[peer]
 	prev := pr.next - 1
 	prevTerm, known := n.log.term(prev)
-	if !known {
-		snap := n.snapshot
-		n.send(Message{Type: InstallSnapshot, To: peer, Snapshot: &snap})
-		pr.next = snap.Index + 1
-		pr.probing = true
-		pr.snapshotWait = snapshotPatience
+	var entries []Entry
+	switch {
+	case pr.outgoing != nil:
+		// Only a heartbeat. The follower has no use for entries yet.
+		prevTerm = pr.outgoing.Term
+	case !known:
+		n.startSnapshot(peer)
 		return
+	default:
+		entries = n.log.batch(pr.next, n.cfg.MaxEntries)
 	}
-	entries := n.log.batch(pr.next, n.cfg.MaxEntries)
 	n.send(Message{
 		Type: AppendEntries, To: peer,
 		PrevLogIndex: prev, PrevLogTerm: prevTerm, Entries: entries,
@@ -98,6 +94,9 @@ func (n *Node) handleAppendEntries(m Message) {
 	// log, so the commit index must not go past them (Figure 2, step 5).
 	verified := m.PrevLogIndex + uint64(len(m.Entries))
 	n.commit = max(n.commit, min(m.LeaderCommit, verified))
+	if n.commit >= n.incoming.Index {
+		n.incoming = Snapshot{} // no longer needed
+	}
 	reply.Success = true
 	reply.MatchIndex = verified
 	n.send(reply)
@@ -151,20 +150,29 @@ func (n *Node) handleAppendReply(m Message) {
 		n.handleAccepted(m.From, pr, m.MatchIndex)
 		return
 	}
-	// A conflict at or below match, or an answer to something other than the
-	// current probe, is an old message.
-	stale := m.ConflictIndex <= pr.match || (pr.probing && m.PrevLogIndex != pr.next-1)
-	if !stale && pr.snapshotWait == 0 {
+	// The logs are equal up to match, so a refusal there is an old message. So is
+	// an answer to something other than the current probe.
+	stale := m.PrevLogIndex <= pr.match || (pr.probing && m.PrevLogIndex != pr.next-1)
+	// While a snapshot is on its way, a refusal only means that the follower
+	// does not have all of it yet.
+	if !stale && pr.outgoing == nil {
 		pr.probing = true
-		pr.next = min(pr.next, m.ConflictIndex)
+		// The follower names the start of its whole conflicting term, which may
+		// begin before match.
+		pr.next = min(pr.next, max(m.ConflictIndex, pr.match+1))
 		n.sendAppend(m.From)
 	}
 }
 
 func (n *Node) handleAccepted(from NodeID, pr *progress, match uint64) {
-	pr.snapshotWait = 0
 	advanced := match > pr.match
 	pr.match = max(pr.match, match)
+	if pr.outgoing != nil && pr.match >= pr.outgoing.Index {
+		pr.outgoing = nil
+	}
+	if pr.outgoing != nil {
+		return // an old message
+	}
 	if pr.probing {
 		pr.probing = false
 		pr.next = pr.match + 1
@@ -206,23 +214,4 @@ func (n *Node) maybeCommit() {
 func majorityValue(values []uint64) uint64 {
 	slices.Sort(values)
 	return values[(len(values)-1)/2]
-}
-
-// handleInstallSnapshot replaces our log's beginning with the leader's
-// snapshot (section 7, Figure 13).
-func (n *Node) handleInstallSnapshot(m Message) {
-	n.becomeFollower(m.Term, m.From)
-	n.resetElectionTimer()
-	snap := m.Snapshot
-	if snap.Index <= n.commit {
-		n.send(Message{Type: AppendEntriesReply, To: m.From, Success: true, MatchIndex: n.commit})
-		return
-	}
-	if term, known := n.log.term(snap.Index); !known || term != snap.Term {
-		n.log = raftLog{base: snap.Index, baseTerm: snap.Term}
-	}
-	n.snapshot = *snap
-	n.commit, n.handed = snap.Index, snap.Index
-	n.out.Snapshot = snap
-	n.send(Message{Type: AppendEntriesReply, To: m.From, Success: true, MatchIndex: snap.Index})
 }

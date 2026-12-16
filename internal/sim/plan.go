@@ -19,6 +19,7 @@ type Plan struct {
 	MaxEntries    int  // per AppendEntries
 	SnapshotEvery int  // applied entries between snapshots, 0 for never
 	KeepEntries   int  // entries kept after a snapshot
+	SnapshotChunk int  // bytes of a snapshot per message, 0 for the default
 	TornWrites    bool // a crash may leave part of an unsynced write
 	Buggify       bool // take rare legal paths in the code under test
 
@@ -47,8 +48,8 @@ func (p Plan) Validate() error {
 		return fmt.Errorf("message delays from %v to %v", p.MinDelay, p.MaxDelay)
 	case p.MinSync < 0 || p.MaxSync < p.MinSync:
 		return fmt.Errorf("disk syncs from %v to %v", p.MinSync, p.MaxSync)
-	case p.MaxEntries < 0 || p.SnapshotEvery < 0 || p.KeepEntries < 0:
-		return fmt.Errorf("a negative entry count")
+	case p.MaxEntries < 0 || p.SnapshotEvery < 0 || p.KeepEntries < 0 || p.SnapshotChunk < 0:
+		return fmt.Errorf("a negative number of entries or bytes")
 	}
 	for i, f := range p.Faults {
 		switch {
@@ -169,6 +170,8 @@ func GeneratePlan(seed uint64, nodes int) Plan {
 		CalmAt:        chaosLength,
 		End:           chaosLength + calmLength,
 	}
+	// Snapshots are a few hundred bytes here, so most of these split them.
+	p.SnapshotChunk = pick(stream(seed, "plan/snapshot-chunk"), 16, 64, 256, 4096)
 	p.Faults = randomFaults(stream(seed, "plan/faults"), nodes)
 	clients := 3 + r.IntN(3)
 	keys := 1 + r.IntN(3)

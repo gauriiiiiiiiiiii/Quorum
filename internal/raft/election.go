@@ -8,6 +8,9 @@ func (n *Node) becomeFollower(term uint64, leader NodeID) {
 	if term > n.term || n.cfg.Bugs.ResetVoteSameTerm {
 		n.votedFor = None
 	}
+	if term > n.term {
+		n.incoming = Snapshot{} // another leader may encode its store differently
+	}
 	if n.role == Leader {
 		n.resetElectionTimer() // do not stand again at once
 	}
@@ -20,6 +23,7 @@ func (n *Node) becomeFollower(term uint64, leader NodeID) {
 // campaign starts an election for a new term (5.2).
 func (n *Node) campaign() {
 	n.term++
+	n.incoming = Snapshot{}
 	n.role = Candidate
 	n.leader = None
 	n.votedFor = n.cfg.ID

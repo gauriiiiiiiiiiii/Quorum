@@ -185,7 +185,7 @@ faster than writes when the cluster is not busy. This method is called
 | The network splits | The side with the majority continues. The other side refuses to answer |
 | More than half of the nodes die | The cluster stops, and continues when enough nodes are back. It prefers no answer to a wrong one |
 | Power fails in the middle of a disk write | The half-written record has a wrong checksum and is ignored. Nobody was promised anything because of it |
-| A node was away for a long time | It gets a snapshot and then the rest of the log |
+| A node was away for a long time | It gets a snapshot, in small pieces, and then the rest of the log |
 | A disk reports a write error | The node stops at once. It cannot trust its disk, and the others continue |
 
 ## 8. The simulator
@@ -237,7 +237,8 @@ After every event:
 
 At the end:
 
-- There is a stable leader, and every client got its answer.
+- There is a stable leader, every client got its answer, and no node is left
+  behind.
 - The answers are **linearizable**. A tool called *Porcupine* looks at all calls
   and answers and tries to find an order that explains them. If there is none,
   somebody saw something impossible.
@@ -271,7 +272,7 @@ tells the story.
 ## 10. The shrinker
 
 Seed 81 finds the bug `local-reads`. But its plan has 134 faults and client
-operations, and the trace has 2,520 lines. Nobody wants to read that.
+operations, and the trace has 2,514 lines. Nobody wants to read that.
 
 The shrinker removes half of the plan and runs it again. Does it still fail? Then
 that half was not important. It continues like this until nothing more can be
@@ -387,9 +388,12 @@ to the few events that matter."
    and the same seed would give different runs.
 2. *How is a write lost-proof?* It is synced on a majority before the client
    hears "ok", and only nodes that have it can win an election.
-3. *What was the hardest bug?* In this project the Raft code passed, but the
-   checkers were wrong twice, and the first chaos test was too weak to see a
-   planted bug. Testing the tests mattered as much as testing the code.
+3. *What was the hardest bug?* A follower could fall behind and never catch up,
+   although no data was wrong. 100,000 seeds had passed, because no check asked
+   whether every node catches up. Once there was such a check, one seed in
+   20,000 showed it. A simulator finds only what its checks look for.
+   [Note 05](notes/05-snapshots-and-shrinking.md#two-bugs-that-100000-seeds-did-not-show)
+   tells the story.
 4. *What limits the speed?* The disk sync. Each write waits for one on the leader
    and one on a follower.
 5. *What would you do next?* See [IDEAS.md](IDEAS.md). First, let the leader
